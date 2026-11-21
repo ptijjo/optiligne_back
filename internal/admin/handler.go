@@ -33,6 +33,7 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 	g.POST("/routes/:routeId/recalculate", h.recalculate)
 	g.POST("/routes/:routeId/match", h.match)
 	g.POST("/routes/:routeId/save", h.save)
+	g.PATCH("/routes/:routeId/trips/:tripId/stop-times", h.patchTripStopTimes)
 }
 
 func (h *Handler) searchStops(c *gin.Context) {
@@ -133,6 +134,27 @@ func (h *Handler) save(c *gin.Context) {
 		return
 	}
 	out, err := h.svc.Save(c.Request.Context(), req.OperatorCode, req.DepotCode, c.Param("routeId"), req)
+	if err != nil {
+		writeAdminErr(c, err)
+		return
+	}
+	response.OK(c, out)
+}
+
+func (h *Handler) patchTripStopTimes(c *gin.Context) {
+	var req dto.PatchTripStopTimesRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, "invalid_schedule", "Horaires de course invalides.")
+		return
+	}
+	out, err := h.svc.PatchTripStopTimes(
+		c.Request.Context(),
+		req.OperatorCode,
+		req.DepotCode,
+		c.Param("routeId"),
+		c.Param("tripId"),
+		req,
+	)
 	if err != nil {
 		writeAdminErr(c, err)
 		return

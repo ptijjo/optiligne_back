@@ -448,6 +448,122 @@ func (s *Service) CreateRoute(ctx context.Context, req dto.CreateRouteRequest) (
 	}, nil
 }
 
+// PatchTripStopTimes met à jour les horaires d'une course (PostGIS + stop_times.txt).
+func (s *Service) PatchTripStopTimes(
+	ctx context.Context,
+	operatorCode, depotCode, routeID, tripID string,
+	req dto.PatchTripStopTimesRequest,
+) (*dto.PatchTripStopTimesResponse, error) {
+	op, depot, err := s.resolve(operatorCode, depotCode)
+	if err != nil {
+		return nil, err
+	}
+	if routeID == "" || tripID == "" {
+		return nil, catalog.ErrTripNotFound
+	}
+	draft, err := s.store.LoadDraft(ctx, op, depot, routeID, tripID)
+	if err != nil {
+		return nil, err
+	}
+	if draft.TripID != tripID {
+		return nil, catalog.ErrTripNotFound
+	}
+	if s.guard != nil && s.guard.HasActiveTrip(tripID) {
+		return nil, ErrTripActive
+	}
+	current, err := s.store.ListTripStopTimes(ctx, draft.FeedID, tripID)
+	if err != nil {
+		return nil, err
+	}
+	timed, err := normalizeTripStopTimePatches(req.Stops, current)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.ReplaceTripStopTimes(ctx, draft.FeedID, tripID, timed); err != nil {
+		return nil, err
+	}
+	if s.files != nil {
+		sectorIDs := []string{draft.RouteID, draft.TripID, draft.ShapeID, routeID, tripID}
+		for _, st := range timed {
+			sectorIDs = append(sectorIDs, st.StopID)
+		}
+		sector := gtfsSector(sectorIDs...)
+		fileTrip := withGTFSSector(sector, tripID)
+		fileRows := make([]StopTimeFileRow, 0, len(timed))
+		for _, t := range timed {
+			fileRows = append(fileRows, StopTimeFileRow{
+				TripID: fileTrip, StopID: withGTFSSector(sector, t.StopID), StopSequence: t.StopSequence,
+				ArrivalSec: t.ArrivalSec, DepartureSec: t.DepartureSec,
+			})
+		}
+		if err := s.files.ReplaceStopTimes([]string{fileTrip}, fileRows); err != nil {
+			return nil, wrapGTFS(err)
+		}
+	}
+	return &dto.PatchTripStopTimesResponse{
+		FeedVersion: draft.FeedVersion,
+		Message:     "Horaires enregistrés. Les téléphones du dépôt les utiliseront au prochain chargement du catalogue.",
+	}, nil
+}
+
+func normalizeTripStopTimePatches(patches []dto.TripStopTimePatch, current []dto.TimedStop) ([]dto.TimedStop, error) {
+	if len(patches) < 2 || len(patches) != len(current) {
+		return nil, ErrInvalidSchedule
+	}
+	byID := make(map[string]dto.TimedStop, len(current))
+	for _, st := range current {
+		byID[st.StopID] = st
+	}
+	out := make([]dto.TimedStop, len(patches))
+	prev := -1
+	seen := make(map[string]struct{}, len(patches))
+	for i, p := range patches {
+		stopID := strings.TrimSpace(p.StopID)
+		if stopID == "" {
+			return nil, ErrInvalidSchedule
+		}
+		if _, dup := seen[stopID]; dup {
+			return nil, ErrInvalidSchedule
+		}
+		seen[stopID] = struct{}{}
+		base, ok := byID[stopID]
+		if !ok {
+			return nil, ErrInvalidSchedule
+		}
+		if p.Sequence != base.StopSequence {
+			return nil, ErrInvalidSchedule
+		}
+		arr := p.ArrivalSec
+		dep := p.DepartureSec
+		if dep <= 0 {
+			dep = arr
+		}
+		if arr <= 0 {
+			arr = dep
+		}
+		if arr < 0 || arr > 48*3600 || dep < 0 || dep > 48*3600 {
+			return nil, ErrInvalidSchedule
+		}
+		if dep < arr {
+			return nil, ErrInvalidSchedule
+		}
+		if arr < prev {
+			return nil, ErrInvalidSchedule
+		}
+		prev = arr
+		out[i] = dto.TimedStop{
+			StopID: stopID, StopSequence: base.StopSequence,
+			ArrivalSec: arr, DepartureSec: dep,
+			Name: base.Name, Lat: base.Lat, Lng: base.Lng,
+		}
+	}
+	// Même ensemble d'arrêts que la course (ordre = séquence fournie, validée par sequence).
+	if len(seen) != len(byID) {
+		return nil, ErrInvalidSchedule
+	}
+	return out, nil
+}
+
 func normalizeCalendar(c dto.CreateCalendar) (dto.CreateCalendar, error) {
 	start, err := normalizeGTFSDate(c.StartDate)
 	if err != nil {

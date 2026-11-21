@@ -138,10 +138,13 @@ func (r *Repository) LoadDraft(ctx context.Context, operatorCode, depotCode, rou
 		StopSequence int
 		Lat          float64
 		Lon          float64
+		ArrivalSec   int
+		DepartureSec int
 	}
 	var stops []stopRow
 	if err := r.db.WithContext(ctx).Raw(`
-		SELECT st.stop_id, s.name, st.stop_sequence, s.lat, s.lon
+		SELECT st.stop_id, s.name, st.stop_sequence, s.lat, s.lon,
+			st.arrival_sec AS arrival_sec, st.departure_sec AS departure_sec
 		FROM stop_times st
 		JOIN stops s ON s.stop_id = st.stop_id AND s.feed_version_id = st.feed_version_id
 		WHERE st.feed_version_id = ? AND st.trip_id = ?
@@ -153,6 +156,7 @@ func (r *Repository) LoadDraft(ctx context.Context, operatorCode, depotCode, rou
 	for _, s := range stops {
 		outStops = append(outStops, dto.EditorStop{
 			StopID: s.StopID, Name: s.Name, Sequence: s.StopSequence, Lat: s.Lat, Lng: s.Lon,
+			ArrivalSec: s.ArrivalSec, DepartureSec: s.DepartureSec,
 		})
 	}
 	shape := guidancedto.DecodeLineString(raw)

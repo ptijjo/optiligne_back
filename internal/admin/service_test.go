@@ -815,3 +815,67 @@ func TestCreateRoute_RefuseHorairesIncoherents(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestPatchTripStopTimes_OK(t *testing.T) {
+	draft := sampleDraft()
+	draft.RouteID = "rge:R1"
+	draft.TripID = "rge:T1"
+	draft.ShapeID = "rge:SH1"
+	draft.Stops = []dto.EditorStop{
+		{StopID: "rge:A", Name: "Départ", Sequence: 1, Lat: 49.1, Lng: 6.9},
+		{StopID: "rge:B", Name: "École", Sequence: 2, Lat: 49.12, Lng: 6.91},
+	}
+	files := &fakeFiles{}
+	store := &fakeStore{draft: draft}
+	svc := admin.NewService(store, fakeRouter{}, files, nil, "")
+	out, err := svc.PatchTripStopTimes(context.Background(), "transavold", "fluo57", "rge:R1", "rge:T1", dto.PatchTripStopTimesRequest{
+		OperatorCode: "transavold", DepotCode: "fluo57",
+		Stops: []dto.TripStopTimePatch{
+			{StopID: "rge:A", Sequence: 1, ArrivalSec: 7 * 3600, DepartureSec: 7 * 3600},
+			{StopID: "rge:B", Sequence: 2, ArrivalSec: 7*3600 + 600, DepartureSec: 7*3600 + 600},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.FeedVersion != "2026" || out.Message == "" {
+		t.Fatalf("%+v", out)
+	}
+	got := store.replacedTimes["rge:T1"]
+	if len(got) != 2 || got[0].ArrivalSec != 7*3600 || got[1].ArrivalSec != 7*3600+600 {
+		t.Fatalf("replaced = %+v", got)
+	}
+	if files.stopTimes != 1 {
+		t.Fatalf("stop_times.txt non écrit: %d", files.stopTimes)
+	}
+}
+
+func TestPatchTripStopTimes_RefuseDecroissant(t *testing.T) {
+	store := &fakeStore{draft: sampleDraft()}
+	svc := admin.NewService(store, fakeRouter{}, &fakeFiles{}, nil, "")
+	_, err := svc.PatchTripStopTimes(context.Background(), "transavold", "fluo57", "R1", "T1", dto.PatchTripStopTimesRequest{
+		OperatorCode: "transavold", DepotCode: "fluo57",
+		Stops: []dto.TripStopTimePatch{
+			{StopID: "A", Sequence: 1, ArrivalSec: 8 * 3600},
+			{StopID: "B", Sequence: 2, ArrivalSec: 7 * 3600},
+		},
+	})
+	if err != admin.ErrInvalidSchedule {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestPatchTripStopTimes_RefuseCourseActive(t *testing.T) {
+	store := &fakeStore{draft: sampleDraft()}
+	svc := admin.NewService(store, fakeRouter{}, &fakeFiles{}, fakeGuard{active: "T1"}, "")
+	_, err := svc.PatchTripStopTimes(context.Background(), "transavold", "fluo57", "R1", "T1", dto.PatchTripStopTimesRequest{
+		OperatorCode: "transavold", DepotCode: "fluo57",
+		Stops: []dto.TripStopTimePatch{
+			{StopID: "A", Sequence: 1, ArrivalSec: 7 * 3600},
+			{StopID: "B", Sequence: 2, ArrivalSec: 7*3600 + 300},
+		},
+	})
+	if err != admin.ErrTripActive {
+		t.Fatalf("err = %v", err)
+	}
+}

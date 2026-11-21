@@ -4,11 +4,13 @@ import "github.com/ptijjo/optiligne_back/internal/guidance/dto"
 
 // EditorStop est un arrêt éditable (WGS84).
 type EditorStop struct {
-	StopID   string  `json:"stopId"`
-	Name     string  `json:"name"`
-	Sequence int     `json:"sequence"`
-	Lat      float64 `json:"lat"`
-	Lng      float64 `json:"lng"`
+	StopID       string  `json:"stopId"`
+	Name         string  `json:"name"`
+	Sequence     int     `json:"sequence"`
+	Lat          float64 `json:"lat"`
+	Lng          float64 `json:"lng"`
+	ArrivalSec   int     `json:"arrivalSec"`
+	DepartureSec int     `json:"departureSec"`
 }
 
 // StopHit est un résultat de recherche d'arrêt GTFS.
@@ -142,4 +144,25 @@ type TimedStop struct {
 	Name         string
 	Lat          float64
 	Lng          float64
+}
+
+// PatchTripStopTimesRequest met à jour les horaires d'une course.
+type PatchTripStopTimesRequest struct {
+	OperatorCode string              `json:"operatorCode" binding:"required"`
+	DepotCode    string              `json:"depotCode" binding:"required"`
+	Stops        []TripStopTimePatch `json:"stops" binding:"required,min=2"`
+}
+
+// TripStopTimePatch est un horaire d'arrêt (arrivée = départ en V1).
+type TripStopTimePatch struct {
+	StopID       string `json:"stopId" binding:"required"`
+	Sequence     int    `json:"sequence" binding:"required"`
+	ArrivalSec   int    `json:"arrivalSec"`
+	DepartureSec int    `json:"departureSec"`
+}
+
+// PatchTripStopTimesResponse confirme la sync GTFS / mobile.
+type PatchTripStopTimesResponse struct {
+	FeedVersion string `json:"feedVersion"`
+	Message     string `json:"message"`
 }
