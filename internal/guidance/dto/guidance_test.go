@@ -29,13 +29,13 @@ func TestDecodeLineString_RefuseInvalide(t *testing.T) {
 
 func TestStopPoint_JSONInclutHoraire(t *testing.T) {
 	raw, err := json.Marshal(dto.StopPoint{
-		Name: "Forbach", Lon: 6.9, Lat: 49.1, ArrivalSec: 26100, Sequence: 2,
+		Name: "Forbach", Lon: 6.9, Lat: 49.1, ArrivalSec: 26100, Sequence: 2, Frac: 0.42,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := string(raw)
-	for _, want := range []string{`"arrivalSec":26100`, `"sequence":2`, `"name":"Forbach"`} {
+	for _, want := range []string{`"arrivalSec":26100`, `"sequence":2`, `"name":"Forbach"`, `"frac":0.42`} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("json=%s manque %s", s, want)
 		}

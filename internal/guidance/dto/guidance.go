@@ -33,6 +33,8 @@ type StopPoint struct {
 	Lat        float64 `json:"lat"`
 	ArrivalSec int     `json:"arrivalSec"`
 	Sequence   int     `json:"sequence"`
+	// Frac : progression 0–1 sur le shape (pour tronçon bleu jusqu’au prochain arrêt).
+	Frac float64 `json:"frac"`
 }
 
 // StartResponse identifie la session et fournit le fond de carte.

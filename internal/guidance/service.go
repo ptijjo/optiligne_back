@@ -186,12 +186,13 @@ func (s *Service) loadStopPoints(ctx context.Context, feedVersionID, tripID stri
 		Lat        float64
 		ArrivalSec int
 		Sequence   int
+		Frac       float64
 	}
 	var rows []row
 	// 1. Préférer stop_fracs (même ordre que le guidage).
 	_ = s.db.WithContext(ctx).Raw(`
 		SELECT COALESCE(NULLIF(sf.stop_name, ''), s.name) AS name, s.lon, s.lat,
-			sf.arrival_sec AS arrival_sec, sf.stop_sequence AS sequence
+			sf.arrival_sec AS arrival_sec, sf.stop_sequence AS sequence, sf.frac AS frac
 		FROM stop_fracs sf
 		JOIN stops s ON s.stop_id = sf.stop_id AND s.feed_version_id = sf.feed_version_id
 		WHERE sf.feed_version_id = ? AND sf.trip_id = ?
@@ -201,12 +202,18 @@ func (s *Service) loadStopPoints(ctx context.Context, feedVersionID, tripID stri
 		// 2. Fallback stop_times si les fractions manquent.
 		_ = s.db.WithContext(ctx).Raw(`
 			SELECT s.name, s.lon, s.lat,
-				st.arrival_sec AS arrival_sec, st.stop_sequence AS sequence
+				st.arrival_sec AS arrival_sec, st.stop_sequence AS sequence, 0::float8 AS frac
 			FROM stop_times st
 			JOIN stops s ON s.stop_id = st.stop_id AND s.feed_version_id = st.feed_version_id
 			WHERE st.feed_version_id = ? AND st.trip_id = ?
 			ORDER BY st.stop_sequence
 		`, feedVersionID, tripID).Scan(&rows).Error
+		n := len(rows)
+		for i := range rows {
+			if n > 1 {
+				rows[i].Frac = float64(i) / float64(n-1)
+			}
+		}
 	}
 	out := make([]dto.StopPoint, 0, len(rows))
 	for _, r := range rows {
@@ -215,7 +222,7 @@ func (s *Service) loadStopPoints(ctx context.Context, feedVersionID, tripID stri
 		}
 		out = append(out, dto.StopPoint{
 			Name: r.Name, Lon: r.Lon, Lat: r.Lat,
-			ArrivalSec: r.ArrivalSec, Sequence: r.Sequence,
+			ArrivalSec: r.ArrivalSec, Sequence: r.Sequence, Frac: r.Frac,
 		})
 	}
 	return out
