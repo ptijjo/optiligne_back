@@ -5,6 +5,7 @@ import "gorm.io/gorm"
 // AutoMigrate crée les tables applicatives (dev). La colonne geom PostGIS est ajoutée ensuite.
 func AutoMigrate(db *gorm.DB) error {
 	if err := db.AutoMigrate(
+		&Network{},
 		&FeedVersion{},
 		&Agency{},
 		&Route{},
