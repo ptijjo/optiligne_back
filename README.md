@@ -6,7 +6,7 @@ Le backend assure la gestion des données de transport, des itinéraires, des se
 
 ## Stack technique
 
-- Go 1.25
+- Go 1.26.10 minimum
 - Gin Gonic
 - GORM
 - PostgreSQL
@@ -54,7 +54,7 @@ optiligne_back/
 
 ### Prérequis
 
-- Go 1.25 ou version compatible
+- Go 1.26.10 minimum (Go 1.26.12 recommandé)
 - PostgreSQL avec PostGIS
 - Git
 - Docker pour le déploiement conteneurisé
@@ -169,8 +169,8 @@ go vet ./...
 ### Couverture des tests
 
 ```bash
-go test ./... -coverprofile=coverage.out -covermode=atomic
-go tool cover -func=coverage.out
+go test ./... -count=1 "-coverprofile=coverage.out" "-covermode=atomic"
+go tool cover "-func=coverage.out"
 ```
 
 ### Objectif de qualité
@@ -186,6 +186,15 @@ go tool cover -func=coverage.out
 ## Déploiement
 
 Le backend dispose d'un Dockerfile permettant son déploiement conteneurisé, notamment avec Coolify.
+
+Configuration Docker :
+
+- Image de compilation : `golang:1.26.12-alpine`.
+- Image d'exécution : `alpine:3.21`.
+- Architecture cible : Linux AMD64.
+- Compilation avec `CGO_ENABLED=0`.
+- Toolchain locale imposée avec `GOTOOLCHAIN=local`.
+- Exécution avec un utilisateur non-root (`app`).
 
 En production :
 

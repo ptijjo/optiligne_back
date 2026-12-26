@@ -1,5 +1,7 @@
 # Build API Optiligne (Go) — image runtime pour Coolify / VPS.
-FROM golang:1.25-alpine AS builder
+FROM golang:1.26.12-alpine AS builder
+
+ENV GOTOOLCHAIN=local
 
 RUN apk add --no-cache git ca-certificates
 

@@ -34,3 +34,5 @@ shape_sample.json
 # Docs / outils hors image API
 Dockerfile
 .dockerignore
+
+coverage.html
