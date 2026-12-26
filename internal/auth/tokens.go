@@ -1,12 +1,12 @@
 package auth
 
 import (
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"strings"
 	"time"
+
+	"github.com/golang-jwt/jwt/v5"
 )
 
 // Claims est le payload JWT access / refresh.
@@ -19,45 +19,111 @@ type Claims struct {
 	JTI          string `json:"jti,omitempty"`
 	Exp          int64  `json:"exp"`
 	Iat          int64  `json:"iat"`
+	Nbf          int64  `json:"nbf,omitempty"`
+}
+
+var _ jwt.Claims = Claims{}
+var _ jwt.ClaimsValidator = Claims{}
+
+func (c Claims) GetExpirationTime() (*jwt.NumericDate, error) {
+	if c.Exp == 0 {
+		return nil, nil
+	}
+
+	return jwt.NewNumericDate(time.Unix(c.Exp, 0)), nil
+}
+
+func (c Claims) GetIssuedAt() (*jwt.NumericDate, error) {
+	if c.Iat == 0 {
+		return nil, nil
+	}
+
+	return jwt.NewNumericDate(time.Unix(c.Iat, 0)), nil
+}
+
+func (c Claims) GetNotBefore() (*jwt.NumericDate, error) {
+	if c.Nbf == 0 {
+		return nil, nil
+	}
+
+	return jwt.NewNumericDate(time.Unix(c.Nbf, 0)), nil
+}
+
+func (c Claims) GetIssuer() (string, error) {
+	return "", nil
+}
+
+func (c Claims) GetSubject() (string, error) {
+	return c.Sub, nil
+}
+
+func (c Claims) GetAudience() (jwt.ClaimStrings, error) {
+	return nil, nil
+}
+
+func (c Claims) Validate() error {
+	if strings.TrimSpace(c.Sub) == "" {
+		return ErrInvalidToken
+	}
+
+	if strings.TrimSpace(c.JTI) == "" {
+		return ErrInvalidToken
+	}
+
+	switch c.Typ {
+	case "access", "refresh":
+		// Types autorisés.
+	default:
+		return ErrInvalidToken
+	}
+
+	if c.Iat <= 0 {
+		return ErrInvalidToken
+	}
+
+	if c.Exp <= c.Iat {
+		return ErrInvalidToken
+	}
+
+	return nil
 }
 
 func signHS256(secret []byte, c Claims) (string, error) {
-	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
-	payload, err := json.Marshal(c)
-	if err != nil {
-		return "", err
-	}
-	body := header + "." + base64.RawURLEncoding.EncodeToString(payload)
-	mac := hmac.New(sha256.New, secret)
-	mac.Write([]byte(body))
-	return body + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
+	token := jwt.NewWithClaims(
+		jwt.SigningMethodHS256,
+		c,
+	)
+
+	return token.SignedString(secret)
 }
 
-func parseHS256(secret []byte, token string) (Claims, error) {
+func parseHS256(
+	secret []byte,
+	token string,
+	now func() time.Time,
+) (Claims, error) {
 	var zero Claims
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
+	var claims Claims
+
+	parsed, err := jwt.ParseWithClaims(
+		token,
+		&claims,
+		func(token *jwt.Token) (any, error) {
+			return secret, nil
+		},
+		jwt.WithValidMethods(
+			[]string{jwt.SigningMethodHS256.Alg()},
+		),
+		jwt.WithExpirationRequired(),
+		jwt.WithIssuedAt(),
+		jwt.WithTimeFunc(now),
+	)
+
+	if err != nil || parsed == nil || !parsed.Valid {
 		return zero, ErrInvalidToken
 	}
-	mac := hmac.New(sha256.New, secret)
-	mac.Write([]byte(parts[0] + "." + parts[1]))
-	want := mac.Sum(nil)
-	got, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil || !hmac.Equal(want, got) {
-		return zero, ErrInvalidToken
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return zero, ErrInvalidToken
-	}
-	var c Claims
-	if err := json.Unmarshal(raw, &c); err != nil {
-		return zero, ErrInvalidToken
-	}
-	if c.Exp > 0 && time.Now().Unix() >= c.Exp {
-		return zero, ErrInvalidToken
-	}
-	return c, nil
+
+	return claims, nil
 }
 
 func hashToken(raw string) string {

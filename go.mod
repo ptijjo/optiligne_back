@@ -4,6 +4,7 @@ go 1.26.10
 
 require (
 	github.com/gin-gonic/gin v1.13.0
+	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/joho/godotenv v1.5.1
 	github.com/nrednav/cuid2 v1.1.1

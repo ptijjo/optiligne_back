@@ -56,7 +56,7 @@ func (s *Service) Login(ctx context.Context, email, password string) (*dto.Token
 
 // Refresh tourne le refresh token.
 func (s *Service) Refresh(ctx context.Context, refreshToken string) (*dto.TokenPair, error) {
-	c, err := parseHS256(s.refreshSecret, refreshToken)
+	c, err := parseHS256(s.refreshSecret, refreshToken, s.now)
 	if err != nil || c.Typ != "refresh" {
 		return nil, ErrInvalidToken
 	}
@@ -64,7 +64,7 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (*dto.TokenP
 	if err != nil {
 		return nil, ErrInvalidToken
 	}
-	if row.Revoked || s.now().After(row.ExpiresAt) {
+	if row.Revoked || !s.now().Before(row.ExpiresAt) {
 		return nil, ErrInvalidToken
 	}
 	if err := s.store.RevokeRefresh(ctx, row.TokenHash); err != nil {
@@ -87,7 +87,7 @@ func (s *Service) Logout(ctx context.Context, refreshToken string) error {
 
 // ParseAccess valide un Bearer access.
 func (s *Service) ParseAccess(token string) (Claims, error) {
-	c, err := parseHS256(s.accessSecret, token)
+	c, err := parseHS256(s.accessSecret, token, s.now)
 	if err != nil || c.Typ != "access" {
 		return Claims{}, ErrUnauthorized
 	}

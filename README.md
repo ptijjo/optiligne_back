@@ -8,6 +8,7 @@ Le backend assure la gestion des données de transport, des itinéraires, des se
 
 - Go 1.26.10 minimum
 - Gin Gonic
+- golang-jwt/jwt/v5
 - GORM
 - PostgreSQL
 - PostGIS
@@ -73,6 +74,9 @@ Créer un fichier `.env` à partir de `.env.example`.
 
 Sous PowerShell :
 
+Cette commande est réservée à une première installation.
+Ne pas l'exécuter si un fichier .env existe déjà.
+
 ```powershell
 Copy-Item .env.example .env
 ```
@@ -83,17 +87,77 @@ Ne jamais versionner le fichier `.env`.
 
 ## Authentification et sécurité
 
-L'authentification des administrateurs repose sur des JWT signés avec HS256.
+L'authentification des administrateurs repose sur des JWT signés
+avec HS256, en utilisant la bibliothèque golang-jwt/jwt/v5.
 
 | Paramètre | Valeur |
 |---|---|
+| Bibliothèque JWT | golang-jwt/jwt/v5 |
+| Algorithme autorisé | HS256 uniquement |
 | Durée de vie de l'access token | 15 minutes |
 | Durée de vie du refresh token | 7 jours |
 | Taille minimale des secrets | 32 octets |
 | Secrets access et refresh | Distincts |
 | Hachage des mots de passe | bcrypt |
-| Stockage des refresh tokens | Empreinte du token |
+| Stockage des refresh tokens | Empreinte SHA-256 du token |
 | Secrets de secours | Interdits |
+| Tolérance temporelle | Aucune |
+| Validation des claims | Obligatoire |
+
+### Validation des JWT
+
+Chaque token fait l'objet des vérifications suivantes :
+
+- Algorithme de signature HS256 exclusivement.
+- Vérification cryptographique de la signature.
+- Présence et validité des claims obligatoires.
+- Vérification de l'expiration.
+- Vérification de la date d'émission.
+- Vérification de la date d'activation lorsqu'elle est renseignée.
+- Vérification du type de token attendu par le service.
+
+| Claim | Obligatoire | Règle |
+|---|---|---|
+| sub | Oui | Identifiant non vide |
+| jti | Oui | Identifiant du token non vide |
+| typ | Oui | access ou refresh exclusivement |
+| iat | Oui | Strictement positif et non futur |
+| exp | Oui | Strictement supérieur à iat et à l'heure actuelle |
+| nbf | Non | Date d'activation respectée si non nulle |
+
+Un token est considéré comme expiré dès l'instant exact
+de son expiration.
+
+Les tokens invalides sont rejetés sans retourner de claims
+partiellement validés.
+
+### Isolation des tokens
+
+Les access tokens et refresh tokens utilisent des secrets
+cryptographiques distincts.
+
+Le service vérifie également le type attendu du token,
+indépendamment de la validité de sa signature.
+
+Un refresh token ne peut pas être utilisé comme access token.
+Un access token ne peut pas être utilisé pour renouveler une session.
+
+### Gestion du temps
+
+Le service d'authentification dispose d'une horloge injectable
+utilisée pour l'émission et la validation des tokens.
+
+Cette approche permet de tester les frontières temporelles
+de manière déterministe, sans attente artificielle.
+
+Les tests couvrent notamment :
+
+- L'instant d'émission.
+- L'instant précédant l'expiration.
+- L'instant exact d'expiration.
+- L'instant suivant l'expiration.
+- Les dates d'émission futures.
+- Les dates d'activation futures.
 
 ### Variables JWT
 
@@ -121,6 +185,24 @@ Une configuration JWT invalide entraîne un refus de démarrage de l'API avant l
 Le constructeur du service d'authentification vérifie également la validité de cette configuration.
 
 La modification des secrets existants invalide les tokens signés avec les anciennes clés.
+
+### Limites actuelles et améliorations prévues
+
+Les protections suivantes font partie de la feuille de route
+et ne doivent pas être considérées comme entièrement implémentées :
+
+- Rotation transactionnelle et atomique des refresh tokens.
+- Protection contre les rotations concurrentes d'un même token.
+- Vérification de la cohérence entre le sujet du refresh token
+  et son propriétaire enregistré en base de données.
+- Renforcement des autorisations par opérateur et dépôt.
+- Sécurisation des sessions de guidage.
+
+La rotation actuelle renouvelle la durée de vie du refresh token.
+Aucune expiration absolue de session n'est actuellement imposée.
+
+La validation JWT ne remplace pas les contrôles d'autorisation
+métier sur les ressources protégées.
 
 ## Démarrage
 
@@ -166,6 +248,53 @@ go test ./... -count=1
 go vet ./...
 ```
 
+### Audit des dépendances
+
+Installer govulncheck si nécessaire :
+
+```bash
+go install golang.org/x/vuln/cmd/govulncheck@latest
+```
+
+Exécuter l'audit :
+
+```bash
+govulncheck ./...
+```
+
+Vérifier également l'intégrité des modules :
+
+```bash
+go mod verify
+```
+
+L'audit doit être réalisé régulièrement et après chaque
+mise à jour importante des dépendances.
+
+Les environnements Windows et Linux AMD64 sont pris en compte
+dans la validation des dépendances.
+
+Un audit sans vulnérabilité détectée ne garantit pas
+l'absence totale de failles de sécurité.
+
+govulncheck ne couvre pas les vulnérabilités des paquets
+système de l'image Docker.
+
+### Tests de sécurité JWT
+
+```bash
+go test ./internal/auth -run "^(TestHS256_|TestClaims_)" -v -count=1
+```
+
+### Vérification de la stabilité des tests
+
+```bash
+go test ./internal/auth -count=20 -shuffle=on
+```
+
+Les tests JWT utilisent une horloge déterministe afin de limiter
+les comportements intermittents liés au temps système.
+
 ### Couverture des tests
 
 ```bash
@@ -187,14 +316,41 @@ go tool cover "-func=coverage.out"
 
 Le backend dispose d'un Dockerfile permettant son déploiement conteneurisé, notamment avec Coolify.
 
-Configuration Docker :
+### Environnement de compilation
 
-- Image de compilation : `golang:1.26.12-alpine`.
-- Image d'exécution : `alpine:3.21`.
-- Architecture cible : Linux AMD64.
-- Compilation avec `CGO_ENABLED=0`.
-- Toolchain locale imposée avec `GOTOOLCHAIN=local`.
-- Exécution avec un utilisateur non-root (`app`).
+| Composant | Configuration |
+|---|---|
+| Image de compilation | golang:1.26.12-alpine |
+| Image d'exécution | alpine:3.21 |
+| Architecture cible | Linux AMD64 |
+| CGO | Désactivé |
+| Utilisateur d'exécution | Non-root |
+| GOTOOLCHAIN | local |
+
+La variable GOTOOLCHAIN=local interdit le téléchargement
+automatique d'une autre toolchain Go pendant la compilation.
+
+Toute augmentation de la version minimale de Go dans go.mod
+doit être accompagnée d'une vérification de la compatibilité
+du Dockerfile.
+
+### Construction locale
+
+```bash
+docker build --pull -t optiligne-back:local .
+```
+
+### Vérification de l'image
+
+```bash
+docker run --rm --entrypoint /bin/sh optiligne-back:local -c "ls -lh /app/api /app/importer && id"
+```
+
+Cette vérification ne déclenche ni l'importation GTFS
+ni le démarrage de l'API.
+
+La validation complète du conteneur nécessite une instance
+PostgreSQL/PostGIS et les données GTFS adaptées.
 
 En production :
 

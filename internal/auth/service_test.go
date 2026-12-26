@@ -2,11 +2,13 @@ package auth_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/ptijjo/optiligne_back/config"
 	"github.com/ptijjo/optiligne_back/internal/auth"
 	"github.com/ptijjo/optiligne_back/internal/models"
@@ -20,6 +22,10 @@ type memStore struct {
 	users   map[string]*models.AdminUser
 	byEmail map[string]string
 	refresh map[string]*models.RefreshToken
+}
+
+type forbiddenStore struct {
+	auth.Store
 }
 
 func newMem() *memStore {
@@ -167,19 +173,6 @@ func TestLogin_OK_PuisRefresh(t *testing.T) {
 	}
 }
 
-func TestParseAccess_RefuseRefresh(t *testing.T) {
-	m := newMem()
-	seedUser(t, m)
-	svc := newTestService(t, m)
-	pair, err := svc.Login(context.Background(), "exploitant@optiligne.test", "motdepasse1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.ParseAccess(pair.RefreshToken); err != auth.ErrUnauthorized {
-		t.Fatalf("err = %v", err)
-	}
-}
-
 func TestSeedAdmin_CreeUneFois(t *testing.T) {
 	m := newMem()
 	ctx := context.Background()
@@ -257,14 +250,132 @@ func TestLogout_Revoque(t *testing.T) {
 	}
 }
 
-func TestParseAccess_Expire(t *testing.T) {
+func TestParseAccess_ExpirationBoundary(t *testing.T) {
+	ctx := context.Background()
+
 	m := newMem()
-	seedUser(t, m)
+	user := seedUser(t, m)
+
 	svc := newTestService(t, m)
-	pair, _ := svc.Login(context.Background(), "exploitant@optiligne.test", "motdepasse1")
-	time.Sleep(10 * time.Millisecond)
-	if _, err := svc.ParseAccess(pair.AccessToken); err != nil {
-		t.Fatal(err)
+
+	issuedAt := time.Date(
+		2020, time.January, 1,
+		12, 0, 0, 0, time.UTC,
+	)
+
+	now := issuedAt
+
+	auth.SetClockForTest(svc, func() time.Time {
+		return now
+	})
+
+	pair, err := svc.Login(
+		ctx,
+		"exploitant@optiligne.test",
+		"motdepasse1",
+	)
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+
+	expiresAt := issuedAt.Add(15 * time.Minute)
+
+	tests := []struct {
+		name    string
+		at      time.Time
+		wantErr bool
+	}{
+		{
+			name:    "at issuance",
+			at:      issuedAt,
+			wantErr: false,
+		},
+		{
+			name:    "during validity",
+			at:      issuedAt.Add(7 * time.Minute),
+			wantErr: false,
+		},
+		{
+			name:    "one second before expiration",
+			at:      expiresAt.Add(-time.Second),
+			wantErr: false,
+		},
+		{
+			name:    "exact expiration",
+			at:      expiresAt,
+			wantErr: true,
+		},
+		{
+			name:    "one second after expiration",
+			at:      expiresAt.Add(time.Second),
+			wantErr: true,
+		},
+		{
+			name:    "five minutes after expiration",
+			at:      expiresAt.Add(5 * time.Minute),
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			now = tt.at
+
+			claims, err := svc.ParseAccess(
+				pair.AccessToken,
+			)
+
+			if tt.wantErr {
+				if !errors.Is(err, auth.ErrUnauthorized) {
+					t.Fatalf(
+						"expected ErrUnauthorized, got %v",
+						err,
+					)
+				}
+
+				if claims != (auth.Claims{}) {
+					t.Error("expected empty claims")
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			if claims.Sub != user.ID {
+				t.Error("unexpected subject")
+			}
+
+			if claims.Email != user.Email {
+				t.Error("unexpected email")
+			}
+
+			if claims.OperatorCode != user.OperatorCode {
+				t.Error("unexpected operator code")
+			}
+
+			if claims.DepotCode != user.DepotCode {
+				t.Error("unexpected depot code")
+			}
+
+			if claims.Typ != "access" {
+				t.Error("unexpected token type")
+			}
+
+			if claims.JTI == "" {
+				t.Error("expected non-empty token ID")
+			}
+
+			if claims.Iat != issuedAt.Unix() {
+				t.Error("unexpected issuance date")
+			}
+
+			if claims.Exp != expiresAt.Unix() {
+				t.Error("unexpected expiration date")
+			}
+		})
 	}
 }
 
@@ -378,5 +489,636 @@ func TestNewService_RejectsNilConfiguration(t *testing.T) {
 
 	if svc != nil {
 		t.Fatal("expected a nil service")
+	}
+}
+
+func TestRefresh_StoredExpirationBoundary(t *testing.T) {
+	tests := []struct {
+		name    string
+		offset  time.Duration
+		wantErr bool
+	}{
+		{
+			name:    "before stored expiration",
+			offset:  -time.Second,
+			wantErr: false,
+		},
+		{
+			name:    "exact stored expiration",
+			offset:  0,
+			wantErr: true,
+		},
+		{
+			name:    "after stored expiration",
+			offset:  time.Second,
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+
+			m := newMem()
+			seedUser(t, m)
+
+			svc := newTestService(t, m)
+
+			issuedAt := time.Date(
+				2020, time.January, 1,
+				12, 0, 0, 0, time.UTC,
+			)
+
+			now := issuedAt
+
+			auth.SetClockForTest(svc, func() time.Time {
+				return now
+			})
+
+			pair, err := svc.Login(
+				ctx,
+				"exploitant@optiligne.test",
+				"motdepasse1",
+			)
+			if err != nil {
+				t.Fatalf("login: %v", err)
+			}
+
+			storedExpiration := issuedAt.Add(
+				5 * time.Minute,
+			)
+
+			m.mu.Lock()
+
+			if len(m.refresh) != 1 {
+				m.mu.Unlock()
+				t.Fatal("expected exactly one refresh token")
+			}
+
+			var tokenHash string
+
+			for hash, row := range m.refresh {
+				tokenHash = hash
+				row.ExpiresAt = storedExpiration
+			}
+
+			m.mu.Unlock()
+
+			now = storedExpiration.Add(tt.offset)
+
+			next, err := svc.Refresh(
+				ctx,
+				pair.RefreshToken,
+			)
+
+			if tt.wantErr {
+				if !errors.Is(err, auth.ErrInvalidToken) {
+					t.Errorf(
+						"expected ErrInvalidToken, got %v",
+						err,
+					)
+				}
+
+				if next != nil {
+					t.Error("expected no new token pair")
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+
+				if next == nil {
+					t.Fatal("expected a new token pair")
+				}
+
+				if next.AccessToken == "" ||
+					next.RefreshToken == "" {
+					t.Error("expected non-empty tokens")
+				}
+
+				if next.RefreshToken == pair.RefreshToken {
+					t.Error("expected a rotated refresh token")
+				}
+			}
+
+			m.mu.Lock()
+			defer m.mu.Unlock()
+
+			expectedCount := 2
+
+			if tt.wantErr {
+				expectedCount = 1
+			}
+
+			if len(m.refresh) != expectedCount {
+				t.Errorf(
+					"expected %d stored refresh tokens, got %d",
+					expectedCount,
+					len(m.refresh),
+				)
+			}
+
+			row, ok := m.refresh[tokenHash]
+			if !ok {
+				t.Fatal("original refresh token is missing")
+			}
+
+			if row.Revoked != !tt.wantErr {
+				t.Errorf(
+					"unexpected revocation state: %v",
+					row.Revoked,
+				)
+			}
+
+			if !row.ExpiresAt.Equal(storedExpiration) {
+				t.Error("stored expiration must remain unchanged")
+			}
+
+			if !tt.wantErr {
+				for hash, newRow := range m.refresh {
+					if hash == tokenHash {
+						continue
+					}
+
+					if newRow.Revoked {
+						t.Error("new refresh token must not be revoked")
+					}
+
+					if newRow.UserID != row.UserID {
+						t.Error("new refresh token belongs to another user")
+					}
+
+					expectedExpiration := now.Add(
+						7 * 24 * time.Hour,
+					)
+
+					if !newRow.ExpiresAt.Equal(expectedExpiration) {
+						t.Error("unexpected new refresh expiration")
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestParseAccess_RejectsRefreshToken(t *testing.T) {
+	ctx := context.Background()
+
+	store := newMem()
+	user := seedUser(t, store)
+	svc := newTestService(t, store)
+
+	issuedAt := time.Date(
+		2020,
+		time.January,
+		1,
+		12, 0, 0, 0,
+		time.UTC,
+	)
+
+	auth.SetClockForTest(svc, func() time.Time {
+		return issuedAt
+	})
+
+	pair, err := svc.Login(
+		ctx,
+		user.Email,
+		"motdepasse1",
+	)
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+
+	if pair == nil {
+		t.Fatal("expected token pair")
+	}
+
+	if pair.AccessToken == "" || pair.RefreshToken == "" {
+		t.Fatal("expected non-empty tokens")
+	}
+
+	// Contrôle positif : l'access token doit être accepté.
+	accessClaims, err := svc.ParseAccess(pair.AccessToken)
+	if err != nil {
+		t.Fatalf("parse valid access token: %v", err)
+	}
+
+	if accessClaims.Sub != user.ID {
+		t.Errorf(
+			"unexpected subject: %s",
+			accessClaims.Sub,
+		)
+	}
+
+	if accessClaims.Typ != "access" {
+		t.Errorf(
+			"unexpected token type: %s",
+			accessClaims.Typ,
+		)
+	}
+
+	// Contrôle négatif : le refresh token doit être rejeté.
+	claims, err := svc.ParseAccess(pair.RefreshToken)
+
+	if !errors.Is(err, auth.ErrUnauthorized) {
+		t.Fatalf(
+			"expected ErrUnauthorized, got %v",
+			err,
+		)
+	}
+
+	if claims != (auth.Claims{}) {
+		t.Error("expected empty claims")
+	}
+}
+
+func TestRefresh_RejectsAccessToken(t *testing.T) {
+	ctx := context.Background()
+
+	store := newMem()
+	user := seedUser(t, store)
+	svc := newTestService(t, store)
+
+	issuedAt := time.Date(
+		2020,
+		time.January,
+		1,
+		12, 0, 0, 0,
+		time.UTC,
+	)
+
+	auth.SetClockForTest(svc, func() time.Time {
+		return issuedAt
+	})
+
+	pair, err := svc.Login(
+		ctx,
+		user.Email,
+		"motdepasse1",
+	)
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+
+	if pair == nil {
+		t.Fatal("expected token pair")
+	}
+
+	if pair.AccessToken == "" || pair.RefreshToken == "" {
+		t.Fatal("expected non-empty tokens")
+	}
+
+	// Contrôle positif : l'access token est valide.
+	if _, err := svc.ParseAccess(pair.AccessToken); err != nil {
+		t.Fatalf("parse valid access token: %v", err)
+	}
+
+	// Vérification de l'état initial du stockage.
+	if len(store.refresh) != 1 {
+		t.Fatalf(
+			"expected one refresh token, got %d",
+			len(store.refresh),
+		)
+	}
+
+	var originalHash string
+	var originalExpiration time.Time
+
+	for hash, row := range store.refresh {
+		originalHash = hash
+		originalExpiration = row.ExpiresAt
+
+		if row.Revoked {
+			t.Fatal("original refresh token is revoked")
+		}
+	}
+
+	// Tentative de renouvellement avec un access token.
+	nextPair, err := svc.Refresh(
+		ctx,
+		pair.AccessToken,
+	)
+
+	if !errors.Is(err, auth.ErrInvalidToken) {
+		t.Fatalf(
+			"expected ErrInvalidToken, got %v",
+			err,
+		)
+	}
+
+	if nextPair != nil {
+		t.Error("expected no token pair")
+	}
+
+	// Vérification de l'absence de mutation.
+	if len(store.refresh) != 1 {
+		t.Errorf(
+			"expected one refresh token, got %d",
+			len(store.refresh),
+		)
+	}
+
+	original, exists := store.refresh[originalHash]
+	if !exists {
+		t.Fatal("original refresh token was removed")
+	}
+
+	if original.Revoked {
+		t.Error("original refresh token was revoked")
+	}
+
+	if !original.ExpiresAt.Equal(originalExpiration) {
+		t.Error("original expiration was modified")
+	}
+
+	if original.UserID != user.ID {
+		t.Error("original user ID was modified")
+	}
+}
+
+func TestParseAccess_RejectsWrongTokenType(t *testing.T) {
+	store := newMem()
+	svc := newTestService(t, store)
+
+	issuedAt := time.Date(
+		2020,
+		time.January,
+		1,
+		12, 0, 0, 0,
+		time.UTC,
+	)
+
+	auth.SetClockForTest(svc, func() time.Time {
+		return issuedAt
+	})
+
+	secret := []byte(testCfg().JWTAccessSecret)
+
+	claims := auth.Claims{
+		Sub: "user-123",
+		Typ: "refresh",
+		JTI: "test-token-123",
+		Iat: issuedAt.Unix(),
+		Exp: issuedAt.Add(15 * time.Minute).Unix(),
+	}
+
+	token := jwt.NewWithClaims(
+		jwt.SigningMethodHS256,
+		claims,
+	)
+
+	signedToken, err := token.SignedString(secret)
+	if err != nil {
+		t.Fatalf("sign token: %v", err)
+	}
+
+	// Contrôle positif : la signature et les claims
+	// sont valides indépendamment de ParseAccess.
+	parsed, err := jwt.ParseWithClaims(
+		signedToken,
+		&auth.Claims{},
+		func(token *jwt.Token) (any, error) {
+			return secret, nil
+		},
+		jwt.WithValidMethods([]string{"HS256"}),
+		jwt.WithExpirationRequired(),
+		jwt.WithIssuedAt(),
+		jwt.WithTimeFunc(func() time.Time {
+			return issuedAt
+		}),
+	)
+
+	if err != nil {
+		t.Fatalf("validate signed token: %v", err)
+	}
+
+	if parsed == nil || !parsed.Valid {
+		t.Fatal("expected a valid signed token")
+	}
+
+	// Le service doit néanmoins refuser ce type.
+	actual, err := svc.ParseAccess(signedToken)
+
+	if !errors.Is(err, auth.ErrUnauthorized) {
+		t.Fatalf(
+			"expected ErrUnauthorized, got %v",
+			err,
+		)
+	}
+
+	if actual != (auth.Claims{}) {
+		t.Error("expected empty claims")
+	}
+}
+
+type refreshLookupSpy struct {
+	auth.Store
+	findRefreshCalls int
+}
+
+func (s *refreshLookupSpy) FindRefresh(
+	ctx context.Context,
+	hash string,
+) (*models.RefreshToken, error) {
+	s.findRefreshCalls++
+
+	return s.Store.FindRefresh(ctx, hash)
+}
+
+func TestRefresh_RejectsWrongTokenType(t *testing.T) {
+	ctx := context.Background()
+
+	store := &refreshLookupSpy{
+		Store: newMem(),
+	}
+
+	svc := newTestService(t, store)
+
+	issuedAt := time.Date(
+		2020,
+		time.January,
+		1,
+		12, 0, 0, 0,
+		time.UTC,
+	)
+
+	auth.SetClockForTest(svc, func() time.Time {
+		return issuedAt
+	})
+
+	secret := []byte(testCfg().JWTRefreshSecret)
+
+	claims := auth.Claims{
+		Sub: "user-123",
+		Typ: "access",
+		JTI: "test-token-123",
+		Iat: issuedAt.Unix(),
+		Exp: issuedAt.Add(15 * time.Minute).Unix(),
+	}
+
+	token := jwt.NewWithClaims(
+		jwt.SigningMethodHS256,
+		claims,
+	)
+
+	signedToken, err := token.SignedString(secret)
+	if err != nil {
+		t.Fatalf("sign token: %v", err)
+	}
+
+	// Contrôle positif : le token est
+	// cryptographiquement valide.
+	parsed, err := jwt.ParseWithClaims(
+		signedToken,
+		&auth.Claims{},
+		func(token *jwt.Token) (any, error) {
+			return secret, nil
+		},
+		jwt.WithValidMethods([]string{"HS256"}),
+		jwt.WithExpirationRequired(),
+		jwt.WithIssuedAt(),
+		jwt.WithTimeFunc(func() time.Time {
+			return issuedAt
+		}),
+	)
+
+	if err != nil {
+		t.Fatalf("validate signed token: %v", err)
+	}
+
+	if parsed == nil || !parsed.Valid {
+		t.Fatal("expected a valid signed token")
+	}
+
+	// Le service doit refuser le mauvais type.
+	pair, err := svc.Refresh(ctx, signedToken)
+
+	if !errors.Is(err, auth.ErrInvalidToken) {
+		t.Fatalf(
+			"expected ErrInvalidToken, got %v",
+			err,
+		)
+	}
+
+	if pair != nil {
+		t.Error("expected no token pair")
+	}
+
+	// Le rejet doit intervenir avant
+	// toute recherche de session.
+	if store.findRefreshCalls != 0 {
+		t.Errorf(
+			"expected zero FindRefresh calls, got %d",
+			store.findRefreshCalls,
+		)
+	}
+}
+
+func TestRefresh_InvalidTokensNeverAccessStore(t *testing.T) {
+	ctx := context.Background()
+
+	svc := newTestService(t, &forbiddenStore{})
+
+	issuedAt := time.Date(
+		2020,
+		time.January,
+		1,
+		12, 0, 0, 0,
+		time.UTC,
+	)
+
+	auth.SetClockForTest(svc, func() time.Time {
+		return issuedAt
+	})
+
+	secret := []byte(testCfg().JWTRefreshSecret)
+
+	validClaims := auth.Claims{
+		Sub: "user-123",
+		Typ: "refresh",
+		JTI: "test-token-123",
+		Iat: issuedAt.Unix(),
+		Exp: issuedAt.Add(7 * 24 * time.Hour).Unix(),
+	}
+
+	sign := func(
+		t *testing.T,
+		claims auth.Claims,
+		key []byte,
+	) string {
+		t.Helper()
+
+		token := jwt.NewWithClaims(
+			jwt.SigningMethodHS256,
+			claims,
+		)
+
+		signed, err := token.SignedString(key)
+		if err != nil {
+			t.Fatalf("sign token: %v", err)
+		}
+
+		return signed
+	}
+
+	expiredClaims := validClaims
+	expiredClaims.Iat = issuedAt.Add(-time.Hour).Unix()
+	expiredClaims.Exp = issuedAt.Add(-time.Second).Unix()
+
+	futureClaims := validClaims
+	futureClaims.Iat = issuedAt.Add(time.Minute).Unix()
+
+	wrongTypeClaims := validClaims
+	wrongTypeClaims.Typ = "access"
+
+	tests := []struct {
+		name  string
+		token string
+	}{
+		{
+			name:  "empty_token",
+			token: "",
+		},
+		{
+			name:  "malformed_token",
+			token: "invalid.jwt",
+		},
+		{
+			name: "wrong_signature",
+			token: sign(
+				t,
+				validClaims,
+				[]byte("wrong-secret-0123456789-abcdef"),
+			),
+		},
+		{
+			name:  "expired_token",
+			token: sign(t, expiredClaims, secret),
+		},
+		{
+			name:  "future_issued_at",
+			token: sign(t, futureClaims, secret),
+		},
+		{
+			name:  "wrong_token_type",
+			token: sign(t, wrongTypeClaims, secret),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pair, err := svc.Refresh(ctx, tt.token)
+
+			if !errors.Is(err, auth.ErrInvalidToken) {
+				t.Fatalf(
+					"expected ErrInvalidToken, got %v",
+					err,
+				)
+			}
+
+			if pair != nil {
+				t.Error("expected no token pair")
+			}
+		})
 	}
 }
