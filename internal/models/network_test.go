@@ -1,13 +1,13 @@
 package models
 
 import (
+	"errors"
 	"fmt"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 	"os"
 	"testing"
 	"time"
-
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
 )
 
 func TestNetworkVersioning(t *testing.T) {
@@ -84,10 +84,7 @@ ON feed_versions (checksum);
 		t.Fatal(err)
 	}
 
-	if err := tx.AutoMigrate(
-		&Network{},
-		&FeedVersion{},
-	); err != nil {
+	if err := migrateNetworkModels(tx); err != nil {
 		t.Fatal(err)
 	}
 
@@ -175,6 +172,122 @@ ON feed_versions (checksum);
 
 		if !legacy.Active {
 			t.Fatal("legacy feed must remain active")
+		}
+	})
+
+	t.Run("network_version_constraints", func(t *testing.T) {
+		rge := Network{
+			ID:       "constraints-rge",
+			Code:     "constraints-rge",
+			Name:     "Grand Est",
+			Timezone: "Europe/Paris",
+			Enabled:  true,
+		}
+
+		casas := Network{
+			ID:       "constraints-casas",
+			Code:     "constraints-casas",
+			Name:     "CASAS",
+			Timezone: "Europe/Paris",
+			Enabled:  true,
+		}
+
+		if err := tx.Create(&rge).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		if err := tx.Create(&casas).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		tests := []struct {
+			name      string
+			id        string
+			networkID *string
+			checksum  string
+			active    bool
+			wantError bool
+		}{
+			{
+				name:      "first_version",
+				id:        "constraint-feed-1",
+				networkID: &rge.ID,
+				checksum:  "constraint-checksum-a",
+				active:    true,
+			},
+			{
+				name:      "inactive_version",
+				id:        "constraint-feed-2",
+				networkID: &rge.ID,
+				checksum:  "constraint-checksum-b",
+			},
+			{
+				name:      "same_checksum_other_network",
+				id:        "constraint-feed-3",
+				networkID: &casas.ID,
+				checksum:  "constraint-checksum-a",
+				active:    true,
+			},
+			{
+				name:      "duplicate_checksum_same_network",
+				id:        "constraint-feed-4",
+				networkID: &rge.ID,
+				checksum:  "constraint-checksum-a",
+				wantError: true,
+			},
+			{
+				name:      "second_active_version",
+				id:        "constraint-feed-5",
+				networkID: &rge.ID,
+				checksum:  "constraint-checksum-c",
+				active:    true,
+				wantError: true,
+			},
+			{
+				name:     "legacy_checksum",
+				id:       "constraint-feed-6",
+				checksum: "constraint-checksum-a",
+			},
+			{
+				name:      "duplicate_legacy_checksum",
+				id:        "constraint-feed-7",
+				checksum:  "constraint-checksum-a",
+				wantError: true,
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				err := tx.Transaction(func(inner *gorm.DB) error {
+					return inner.Create(&FeedVersion{
+						ID:        tt.id,
+						NetworkID: tt.networkID,
+						Checksum:  tt.checksum,
+						Active:    tt.active,
+					}).Error
+				})
+
+				if tt.wantError {
+					if err == nil {
+						t.Fatal("expected unique violation")
+					}
+
+					var pgErr interface {
+						SQLState() string
+					}
+
+					if !errors.As(err, &pgErr) ||
+						pgErr.SQLState() != "23505" {
+						t.Fatalf("expected SQLSTATE 23505, got %v", err)
+					}
+
+					return
+				}
+
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			})
 		}
 	})
 }

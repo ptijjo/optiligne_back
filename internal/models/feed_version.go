@@ -10,7 +10,7 @@ type FeedVersion struct {
 	NetworkID *string  `gorm:"size:32;index"`
 	Network   *Network `gorm:"foreignKey:NetworkID;references:ID;constraint:OnDelete:RESTRICT"`
 
-	Checksum    string `gorm:"uniqueIndex;size:128"`
+	Checksum    string `gorm:"size:128;not null"`
 	Publisher   string `gorm:"size:255"`
 	FeedVersion string `gorm:"size:64"`
 	StartDate   string `gorm:"size:8"`
