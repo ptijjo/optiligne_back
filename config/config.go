@@ -105,6 +105,32 @@ func LoadFromEnv() (*Config, error) {
 	return cfg, nil
 }
 
+func (c *Config) ValidateJWT() error {
+	const minSecretLength = 32
+
+	if strings.TrimSpace(c.JWTAccessSecret) == "" {
+		return fmt.Errorf("JWT_ACCESS_SECRET is required")
+	}
+
+	if strings.TrimSpace(c.JWTRefreshSecret) == "" {
+		return fmt.Errorf("JWT_REFRESH_SECRET is required")
+	}
+
+	if len(c.JWTAccessSecret) < minSecretLength {
+		return fmt.Errorf("JWT_ACCESS_SECRET must be at least %d bytes", minSecretLength)
+	}
+
+	if len(c.JWTRefreshSecret) < minSecretLength {
+		return fmt.Errorf("JWT_REFRESH_SECRET must be at least %d bytes", minSecretLength)
+	}
+
+	if c.JWTAccessSecret == c.JWTRefreshSecret {
+		return fmt.Errorf("JWT secrets must be different")
+	}
+
+	return nil
+}
+
 func firstNonEmpty(values ...string) string {
 	for _, v := range values {
 		if v != "" {

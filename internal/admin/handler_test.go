@@ -101,7 +101,7 @@ func (m *authMem) RevokeRefresh(_ context.Context, hash string) error {
 
 func TestHandler_Draft_ExigeJWT(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	authSvc := auth.NewService(newAuthMem(), &config.Config{JWTAccessSecret: "a", JWTRefreshSecret: "b"})
+	authSvc := newTestAuthService(t, newAuthMem())
 	h := admin.NewHandler(admin.NewService(&fakeStore{draft: sampleDraft()}, fakeRouter{}, nil, nil, ""), authSvc)
 	r := gin.New()
 	h.RegisterRoutes(r)
@@ -120,7 +120,7 @@ func TestHandler_Draft_OK(t *testing.T) {
 		ID: id.New(), Email: "e@optiligne.test", PasswordHash: string(hash),
 		OperatorCode: "transavold", DepotCode: "fluo57",
 	})
-	authSvc := auth.NewService(store, &config.Config{JWTAccessSecret: "a", JWTRefreshSecret: "b"})
+	authSvc := newTestAuthService(t, store)
 	pair, err := authSvc.Login(context.Background(), "e@optiligne.test", "motdepasse1")
 	if err != nil {
 		t.Fatal(err)
@@ -154,7 +154,7 @@ func TestHandler_Draft_TripQuery(t *testing.T) {
 		ID: id.New(), Email: "e@optiligne.test", PasswordHash: string(hash),
 		OperatorCode: "transavold", DepotCode: "fluo57",
 	})
-	authSvc := auth.NewService(store, &config.Config{JWTAccessSecret: "a", JWTRefreshSecret: "b"})
+	authSvc := newTestAuthService(t, store)
 	pair, err := authSvc.Login(context.Background(), "e@optiligne.test", "motdepasse1")
 	if err != nil {
 		t.Fatal(err)
@@ -183,7 +183,7 @@ func TestHandler_Save_JSONInvalide(t *testing.T) {
 		ID: id.New(), Email: "e@optiligne.test", PasswordHash: string(hash),
 		OperatorCode: "transavold", DepotCode: "fluo57",
 	})
-	authSvc := auth.NewService(store, &config.Config{JWTAccessSecret: "a", JWTRefreshSecret: "b"})
+	authSvc := newTestAuthService(t, store)
 	pair, _ := authSvc.Login(context.Background(), "e@optiligne.test", "motdepasse1")
 	h := admin.NewHandler(admin.NewService(&fakeStore{draft: sampleDraft()}, fakeRouter{}, nil, nil, ""), authSvc)
 	r := gin.New()
@@ -196,4 +196,22 @@ func TestHandler_Save_JSONInvalide(t *testing.T) {
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d body=%s", w.Code, w.Body.String())
 	}
+}
+
+func testAuthConfig() *config.Config {
+	return &config.Config{
+		JWTAccessSecret:  "test-access-secret-0123456789-abcdef",
+		JWTRefreshSecret: "test-refresh-secret-0123456789-abcdef",
+	}
+}
+
+func newTestAuthService(t *testing.T, store auth.Store) *auth.Service {
+	t.Helper()
+
+	svc, err := auth.NewService(store, testAuthConfig())
+	if err != nil {
+		t.Fatalf("cannot create auth service: %v", err)
+	}
+
+	return svc
 }

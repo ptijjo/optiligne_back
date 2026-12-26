@@ -159,3 +159,82 @@ func TestLoadFromEnv_CORSOriginsFallbackAdmin(t *testing.T) {
 		t.Fatalf("CORSOrigins = %q", cfg.CORSOrigins)
 	}
 }
+func TestValidateJWT(t *testing.T) {
+	validAccess := strings.Repeat("a", 32)
+	validRefresh := strings.Repeat("b", 32)
+
+	tests := []struct {
+		name    string
+		access  string
+		refresh string
+		wantErr bool
+	}{
+		{
+			name:    "missing access secret",
+			access:  "",
+			refresh: validRefresh,
+			wantErr: true,
+		},
+		{
+			name:    "missing refresh secret",
+			access:  validAccess,
+			refresh: "",
+			wantErr: true,
+		},
+		{
+			name:    "access secret too short",
+			access:  strings.Repeat("a", 31),
+			refresh: validRefresh,
+			wantErr: true,
+		},
+		{
+			name:    "refresh secret too short",
+			access:  validAccess,
+			refresh: strings.Repeat("b", 31),
+			wantErr: true,
+		},
+		{
+			name:    "blank access secret",
+			access:  strings.Repeat(" ", 32),
+			refresh: validRefresh,
+			wantErr: true,
+		},
+		{
+			name:    "blank refresh secret",
+			access:  validAccess,
+			refresh: strings.Repeat(" ", 32),
+			wantErr: true,
+		},
+		{
+			name:    "identical secrets",
+			access:  validAccess,
+			refresh: validAccess,
+			wantErr: true,
+		},
+		{
+			name:    "valid distinct secrets",
+			access:  validAccess,
+			refresh: validRefresh,
+			wantErr: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &config.Config{
+				JWTAccessSecret:  tt.access,
+				JWTRefreshSecret: tt.refresh,
+			}
+
+			err := cfg.ValidateJWT()
+
+			if (err != nil) != tt.wantErr {
+				t.Fatalf(
+					"ValidateJWT() error = %v, wantErr = %v",
+					err,
+					tt.wantErr,
+				)
+			}
+		})
+	}
+}

@@ -29,8 +29,9 @@ func Run() error {
 		return fmt.Errorf("migrate: %w", err)
 	}
 
-	svc := auth.NewService(auth.NewRepository(db), cfg)
-	if err := svc.SeedAdmin(context.Background(), cfg); err != nil {
+	repo := auth.NewRepository(db)
+
+	if err := auth.SeedAdmin(context.Background(), repo, cfg); err != nil {
 		return err
 	}
 	log.Printf("compte admin prêt : %s (opérateur=%s, dépôt=%s)", cfg.AdminEmail, cfg.AdminOperatorCode, cfg.AdminDepotCode)

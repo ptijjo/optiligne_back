@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -10,7 +11,6 @@ import (
 	"github.com/ptijjo/optiligne_back/internal/models"
 	"github.com/ptijjo/optiligne_back/pkg/id"
 	"golang.org/x/crypto/bcrypt"
-	"gorm.io/gorm"
 )
 
 const accessTTL = 15 * time.Minute
@@ -24,68 +24,21 @@ type Service struct {
 	now           func() time.Time
 }
 
-func NewService(store Store, cfg *config.Config) *Service {
-	access := []byte(cfg.JWTAccessSecret)
-	refresh := []byte(cfg.JWTRefreshSecret)
-	if len(access) == 0 {
-		access = []byte("dev-access-secret-change-me")
+func NewService(store Store, cfg *config.Config) (*Service, error) {
+	if cfg == nil {
+		return nil, fmt.Errorf("auth: configuration is required")
 	}
-	if len(refresh) == 0 {
-		refresh = []byte("dev-refresh-secret-change-me")
+
+	if err := cfg.ValidateJWT(); err != nil {
+		return nil, fmt.Errorf("auth: %w", err)
 	}
+
 	return &Service{
 		store:         store,
-		accessSecret:  access,
-		refreshSecret: refresh,
+		accessSecret:  []byte(cfg.JWTAccessSecret),
+		refreshSecret: []byte(cfg.JWTRefreshSecret),
 		now:           time.Now,
-	}
-}
-
-// SeedAdmin crée le compte .env s'il n'existe pas, et complète opérateur / dépôt s'ils sont vides.
-func (s *Service) SeedAdmin(ctx context.Context, cfg *config.Config) error {
-	email := strings.ToLower(strings.TrimSpace(cfg.AdminEmail))
-	if email == "" || cfg.AdminPassword == "" {
-		return nil
-	}
-	if len(cfg.AdminPassword) < 8 {
-		return ErrSeedIncomplete
-	}
-	existing, err := s.store.FindByEmail(ctx, email)
-	if err == nil {
-		return s.completeAdminScope(ctx, existing, cfg)
-	}
-	if err != gorm.ErrRecordNotFound {
-		return err
-	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(cfg.AdminPassword), bcrypt.DefaultCost)
-	if err != nil {
-		return err
-	}
-	return s.store.CreateUser(ctx, &models.AdminUser{
-		ID:           id.New(),
-		Email:        email,
-		PasswordHash: string(hash),
-		OperatorCode: cfg.AdminOperatorCode,
-		DepotCode:    cfg.AdminDepotCode,
-	})
-}
-
-func (s *Service) completeAdminScope(ctx context.Context, user *models.AdminUser, cfg *config.Config) error {
-	op := strings.TrimSpace(cfg.AdminOperatorCode)
-	depot := strings.TrimSpace(cfg.AdminDepotCode)
-	changed := false
-	if user.OperatorCode == "" && op != "" {
-		user.OperatorCode = op
-		changed = true
-	}
-	if user.DepotCode == "" && depot != "" {
-		user.DepotCode = depot
-		changed = true
-	}
-	if !changed {
-		return nil
-	}
-	return s.store.UpdateUser(ctx, user)
+	}, nil
 }
 
 // Login vérifie email + mot de passe et émet les jetons.

@@ -44,6 +44,11 @@ func Run() error {
 
 // New assemble la DB, les modules et le router.
 func New(cfg *config.Config) (*App, error) {
+
+	if err := cfg.ValidateJWT(); err != nil {
+		return nil, fmt.Errorf("config JWT: %w", err)
+	}
+
 	if cfg.AppEnv == "production" {
 		gin.SetMode(gin.ReleaseMode)
 	}
@@ -58,8 +63,13 @@ func New(cfg *config.Config) (*App, error) {
 
 	catSvc := catalog.NewService(catalog.NewRepository(db), cfg.ScopeOperatorID)
 	guideSvc := guidance.NewService(db, guidance.SystemClock{}, cfg.GuidanceOffRouteM, cfg.ScopeOperatorID)
-	authSvc := auth.NewService(auth.NewRepository(db), cfg)
-	if err := authSvc.SeedAdmin(context.Background(), cfg); err != nil {
+	authRepo := auth.NewRepository(db)
+
+	authSvc, err := auth.NewService(authRepo, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("auth service: %w", err)
+	}
+	if err := auth.SeedAdmin(context.Background(), authRepo, cfg); err != nil {
 		log.Printf("seed admin: %v", err)
 	}
 	adminSvc := admin.NewService(

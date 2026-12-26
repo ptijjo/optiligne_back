@@ -16,7 +16,7 @@ func TestHandler_Login_PuisMe(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	m := newMem()
 	seedUser(t, m)
-	svc := auth.NewService(m, testCfg())
+	svc := newTestService(t, m)
 	h := auth.NewHandler(svc)
 	r := gin.New()
 	h.RegisterRoutes(r)
@@ -45,7 +45,7 @@ func TestHandler_Login_PuisMe(t *testing.T) {
 
 func TestHandler_Login_RefuseSansJSON(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	h := auth.NewHandler(auth.NewService(newMem(), testCfg()))
+	h := auth.NewHandler(newTestService(t, newMem()))
 	r := gin.New()
 	h.RegisterRoutes(r)
 	w := httptest.NewRecorder()
@@ -57,7 +57,7 @@ func TestHandler_Login_RefuseSansJSON(t *testing.T) {
 
 func TestHandler_Me_SansBearer(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	h := auth.NewHandler(auth.NewService(newMem(), testCfg()))
+	h := auth.NewHandler(newTestService(t, newMem()))
 	r := gin.New()
 	h.RegisterRoutes(r)
 	w := httptest.NewRecorder()
