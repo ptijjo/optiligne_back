@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -55,26 +56,67 @@ func (s *Service) Login(ctx context.Context, email, password string) (*dto.Token
 }
 
 // Refresh tourne le refresh token.
-func (s *Service) Refresh(ctx context.Context, refreshToken string) (*dto.TokenPair, error) {
-	c, err := parseHS256(s.refreshSecret, refreshToken, s.now)
-	if err != nil || c.Typ != "refresh" {
+func (s *Service) Refresh(
+	ctx context.Context,
+	refreshToken string,
+) (*dto.TokenPair, error) {
+	claims, err := parseHS256(
+		s.refreshSecret,
+		refreshToken,
+		s.now,
+	)
+
+	if err != nil || claims.Typ != "refresh" {
 		return nil, ErrInvalidToken
 	}
-	row, err := s.store.FindRefresh(ctx, hashToken(refreshToken))
+
+	tokenHash := hashToken(refreshToken)
+
+	var pair *dto.TokenPair
+
+	err = s.store.WithTransaction(
+		ctx,
+		func(tx Store) error {
+			if err := tx.ConsumeRefresh(
+				ctx,
+				tokenHash,
+				claims.Sub,
+				s.now(),
+			); err != nil {
+				return err
+			}
+
+			user, err := tx.FindByID(ctx, claims.Sub)
+
+			if errors.Is(err, ErrUserNotFound) {
+				return ErrInvalidToken
+			}
+
+			if err != nil {
+				return err
+			}
+
+			generatedPair, row, err := s.generateTokens(user)
+
+			if err != nil {
+				return err
+			}
+
+			if err := tx.SaveRefresh(ctx, row); err != nil {
+				return err
+			}
+
+			pair = generatedPair
+
+			return nil
+		},
+	)
+
 	if err != nil {
-		return nil, ErrInvalidToken
-	}
-	if row.Revoked || !s.now().Before(row.ExpiresAt) {
-		return nil, ErrInvalidToken
-	}
-	if err := s.store.RevokeRefresh(ctx, row.TokenHash); err != nil {
 		return nil, err
 	}
-	user, err := s.store.FindByID(ctx, row.UserID)
-	if err != nil {
-		return nil, ErrInvalidToken
-	}
-	return s.issue(ctx, user)
+
+	return pair, nil
 }
 
 // Logout révoque le refresh.
@@ -94,34 +136,69 @@ func (s *Service) ParseAccess(token string) (Claims, error) {
 	return c, nil
 }
 
-func (s *Service) issue(ctx context.Context, user *models.AdminUser) (*dto.TokenPair, error) {
+func (s *Service) issue(
+	ctx context.Context,
+	user *models.AdminUser,
+) (*dto.TokenPair, error) {
+	pair, row, err := s.generateTokens(user)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := s.store.SaveRefresh(ctx, row); err != nil {
+		return nil, err
+	}
+
+	return pair, nil
+}
+
+func (s *Service) generateTokens(
+	user *models.AdminUser,
+) (*dto.TokenPair, *models.RefreshToken, error) {
 	now := s.now()
+
 	access, err := signHS256(s.accessSecret, Claims{
-		Sub: user.ID, Email: user.Email, OperatorCode: user.OperatorCode,
-		DepotCode: user.DepotCode, Typ: "access", JTI: id.New(),
-		Iat: now.Unix(), Exp: now.Add(accessTTL).Unix(),
+		Sub:          user.ID,
+		Email:        user.Email,
+		OperatorCode: user.OperatorCode,
+		DepotCode:    user.DepotCode,
+		Typ:          "access",
+		JTI:          id.New(),
+		Iat:          now.Unix(),
+		Exp:          now.Add(accessTTL).Unix(),
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	jti := id.New()
+
 	refresh, err := signHS256(s.refreshSecret, Claims{
-		Sub: user.ID, Typ: "refresh", JTI: jti,
-		Iat: now.Unix(), Exp: now.Add(refreshTTL).Unix(),
+		Sub: user.ID,
+		Typ: "refresh",
+		JTI: id.New(),
+		Iat: now.Unix(),
+		Exp: now.Add(refreshTTL).Unix(),
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if err := s.store.SaveRefresh(ctx, newRefreshRow(user.ID, hashToken(refresh), now.Add(refreshTTL))); err != nil {
-		return nil, err
-	}
-	return &dto.TokenPair{
+
+	row := newRefreshRow(
+		user.ID,
+		hashToken(refresh),
+		now.Add(refreshTTL),
+	)
+
+	pair := &dto.TokenPair{
 		AccessToken:  access,
 		RefreshToken: refresh,
 		ExpiresIn:    int(accessTTL.Seconds()),
 		User: dto.User{
-			ID: user.ID, Email: user.Email,
-			OperatorCode: user.OperatorCode, DepotCode: user.DepotCode,
+			ID:           user.ID,
+			Email:        user.Email,
+			OperatorCode: user.OperatorCode,
+			DepotCode:    user.DepotCode,
 		},
-	}, nil
+	}
+
+	return pair, row, nil
 }

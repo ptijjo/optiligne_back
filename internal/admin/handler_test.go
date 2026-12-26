@@ -4,11 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"sync"
-	"testing"
-
 	"github.com/gin-gonic/gin"
 	"github.com/ptijjo/optiligne_back/config"
 	"github.com/ptijjo/optiligne_back/internal/admin"
@@ -18,6 +13,11 @@ import (
 	"github.com/ptijjo/optiligne_back/pkg/id"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
 )
 
 type authMem struct {
@@ -26,6 +26,8 @@ type authMem struct {
 	byEmail map[string]string
 	refresh map[string]*models.RefreshToken
 }
+
+var _ auth.Store = (*authMem)(nil)
 
 func newAuthMem() *authMem {
 	return &authMem{users: map[string]*models.AdminUser{}, byEmail: map[string]string{}, refresh: map[string]*models.RefreshToken{}}
@@ -47,7 +49,7 @@ func (m *authMem) FindByID(_ context.Context, userID string) (*models.AdminUser,
 	defer m.mu.Unlock()
 	u, ok := m.users[userID]
 	if !ok {
-		return nil, gorm.ErrRecordNotFound
+		return nil, auth.ErrUserNotFound
 	}
 	cp := *u
 	return &cp, nil
@@ -97,6 +99,22 @@ func (m *authMem) RevokeRefresh(_ context.Context, hash string) error {
 		tok.Revoked = true
 	}
 	return nil
+}
+
+func (m *authMem) WithTransaction(
+	_ context.Context,
+	_ func(tx auth.Store) error,
+) error {
+	panic("authMem: unexpected call to WithTransaction")
+}
+
+func (m *authMem) ConsumeRefresh(
+	_ context.Context,
+	_ string,
+	_ string,
+	_ time.Time,
+) error {
+	panic("authMem: unexpected call to ConsumeRefresh")
 }
 
 func TestHandler_Draft_ExigeJWT(t *testing.T) {

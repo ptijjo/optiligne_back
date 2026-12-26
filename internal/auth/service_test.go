@@ -47,14 +47,21 @@ func (m *memStore) FindByEmail(_ context.Context, email string) (*models.AdminUs
 	return &u, nil
 }
 
-func (m *memStore) FindByID(_ context.Context, userID string) (*models.AdminUser, error) {
+func (m *memStore) FindByID(
+	_ context.Context,
+	userID string,
+) (*models.AdminUser, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
 	u, ok := m.users[userID]
+
 	if !ok {
-		return nil, gorm.ErrRecordNotFound
+		return nil, auth.ErrUserNotFound
 	}
+
 	cp := *u
+
 	return &cp, nil
 }
 
