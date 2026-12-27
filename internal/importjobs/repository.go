@@ -17,6 +17,8 @@ var (
 	ErrTransitionRejected = errors.New("import_job_transition_rejected")
 )
 
+var ErrOpenJob = errors.New("network_import_already_open")
+
 type Repository struct {
 	db *gorm.DB
 }
@@ -41,17 +43,38 @@ func (r *Repository) Enqueue(
 		return nil, ErrInvalidJob
 	}
 
-	job := models.GTFSImportJob{
-		ID:           jobID,
-		NetworkID:    networkID,
-		RequestedBy:  requestedBy,
-		ArchiveName:  archiveName,
-		ArchiveBytes: archiveBytes,
-		Status:       models.ImportPending,
+	var job models.GTFSImportJob
+
+	result := r.db.WithContext(ctx).Raw(`
+		INSERT INTO gtfs_import_jobs (
+			id,
+			network_id,
+			requested_by,
+			archive_name,
+			archive_bytes,
+			status,
+			created_at,
+			updated_at
+		)
+		VALUES (?, ?, ?, ?, ?, 'pending', NOW(), NOW())
+		ON CONFLICT (network_id)
+		WHERE status = 'pending' OR status = 'running'
+		DO NOTHING
+		RETURNING *
+	`,
+		jobID,
+		networkID,
+		requestedBy,
+		archiveName,
+		archiveBytes,
+	).Scan(&job)
+
+	if result.Error != nil {
+		return nil, result.Error
 	}
 
-	if err := r.db.WithContext(ctx).Create(&job).Error; err != nil {
-		return nil, err
+	if result.RowsAffected == 0 {
+		return nil, ErrOpenJob
 	}
 
 	return &job, nil
@@ -212,4 +235,40 @@ func (r *Repository) Fail(
 	}
 
 	return nil
+}
+
+func (r *Repository) FindNetwork(
+	ctx context.Context,
+	networkID string,
+) (*models.Network, error) {
+	var network models.Network
+
+	err := r.db.WithContext(ctx).
+		Where("id = ?", networkID).
+		First(&network).Error
+
+	if err != nil {
+		return nil, err
+	}
+
+	return &network, nil
+}
+
+func (r *Repository) ListByNetwork(
+	ctx context.Context,
+	networkID string,
+) ([]models.GTFSImportJob, error) {
+	jobs := make([]models.GTFSImportJob, 0)
+
+	err := r.db.WithContext(ctx).
+		Where("network_id = ?", networkID).
+		Order("created_at DESC, id DESC").
+		Limit(20).
+		Find(&jobs).Error
+
+	if err != nil {
+		return nil, err
+	}
+
+	return jobs, nil
 }

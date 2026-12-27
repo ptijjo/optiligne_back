@@ -191,8 +191,8 @@ func testImportJobLifecycle(t *testing.T, db *gorm.DB) {
 		"rge-new.zip",
 		2048,
 	)
-	if err == nil {
-		t.Fatal("expected duplicate open job rejection")
+	if !errors.Is(err, ErrOpenJob) {
+		t.Fatalf("expected ErrOpenJob, got %v", err)
 	}
 
 	// Deux workers tentent de récupérer le même job.
@@ -376,4 +376,5 @@ func testImportJobLifecycle(t *testing.T, db *gorm.DB) {
 	if empty != nil {
 		t.Fatal("expected empty queue")
 	}
+
 }

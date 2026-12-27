@@ -19,6 +19,7 @@ type Config struct {
 	WSAllowedOrigins  string
 	GuidanceOffRouteM float64
 	GTFSDataDir       string
+	GTFSImportDir     string
 	PerimetresDir     string
 	ScopeOperatorID   string
 	JWTAccessSecret   string
@@ -85,6 +86,7 @@ func LoadFromEnv() (*Config, error) {
 		WSAllowedOrigins:  os.Getenv("WS_ALLOWED_ORIGINS"),
 		GuidanceOffRouteM: offRoute,
 		GTFSDataDir:       firstNonEmpty(os.Getenv("GTFS_DATA_DIR"), "GTFS"),
+		GTFSImportDir:     strings.TrimSpace(os.Getenv("GTFS_IMPORT_DIR")),
 		PerimetresDir:     firstNonEmpty(os.Getenv("PERIMETRES_DIR"), filepath.Join("data", "perimetres")),
 		ScopeOperatorID:   os.Getenv("SCOPE_OPERATOR_ID"),
 		JWTAccessSecret:   os.Getenv("JWT_ACCESS_SECRET"),
