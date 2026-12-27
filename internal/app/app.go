@@ -231,8 +231,4 @@ func New(cfg *config.Config) (*App, error) {
 	application.router = newRouter(application)
 
 	return application, nil
-
-	application.router = newRouter(application)
-
-	return application, nil
 }
