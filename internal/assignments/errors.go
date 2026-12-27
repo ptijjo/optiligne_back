@@ -21,5 +21,8 @@ var (
 
 	ErrRevisionConflict = errors.New("assignment revision conflict")
 
-	ErrAssignmentState = errors.New("invalid assignment state")
+	ErrAssignmentState  = errors.New("invalid assignment state")
+	ErrInvalidMigration = errors.New("invalid legacy assignment migration")
+
+	ErrMigrationReviewRequired = errors.New("assignment migration requires review")
 )
