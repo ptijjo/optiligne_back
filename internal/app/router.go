@@ -29,6 +29,9 @@ func newRouter(a *App) *gin.Engine {
 	if a.admin != nil {
 		a.admin.RegisterRoutes(r)
 	}
+	if a.networks != nil {
+		a.networks.RegisterRoutes(r)
+	}
 	a.mountWebSocket(r)
 	return r
 }

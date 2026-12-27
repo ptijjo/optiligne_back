@@ -13,6 +13,7 @@ import (
 	"github.com/ptijjo/optiligne_back/internal/database"
 	"github.com/ptijjo/optiligne_back/internal/guidance"
 	"github.com/ptijjo/optiligne_back/internal/models"
+	"github.com/ptijjo/optiligne_back/internal/networks"
 	"github.com/ptijjo/optiligne_back/internal/ws"
 	"gorm.io/gorm"
 )
@@ -27,6 +28,7 @@ type App struct {
 	guidance *guidance.Handler
 	admin    *admin.Handler
 	hub      *ws.Hub
+	networks *networks.Handler
 }
 
 // Run charge la config, monte l'appli et écoute HTTP.
@@ -88,6 +90,11 @@ func New(cfg *config.Config) (*App, error) {
 		guidance: guidance.NewHandler(guideSvc),
 		admin:    admin.NewHandler(adminSvc, authSvc),
 		hub:      ws.NewHub(guideSvc, cfg.WSAllowedOrigins),
+
+		networks: networks.NewHandler(
+			networks.NewRepository(db),
+			authSvc,
+		),
 	}
 	application.router = newRouter(application)
 	return application, nil
