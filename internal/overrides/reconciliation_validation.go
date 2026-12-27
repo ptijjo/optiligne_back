@@ -99,6 +99,25 @@ func validateReconciliationRunTx(
 
 	var version models.FeedVersion
 
+	var applicationCount int64
+
+	err = tx.WithContext(ctx).
+		Model(&models.GTFSReconciliationApplication{}).
+		Where(
+			"network_id = ? AND run_id = ?",
+			networkID,
+			run.ID,
+		).
+		Count(&applicationCount).Error
+
+	if err != nil {
+		return nil, err
+	}
+
+	if applicationCount > 0 {
+		return nil, ErrReconciliationAlreadyApplied
+	}
+
 	err = tx.WithContext(ctx).
 		Clauses(clause.Locking{
 			Strength: "SHARE",

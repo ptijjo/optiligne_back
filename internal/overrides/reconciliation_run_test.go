@@ -28,6 +28,14 @@ func testPersistReconciliation(
 		if err := models.MigrateGTFSReconciliation(tx); err != nil {
 			t.Fatal(err)
 		}
+
+		if err := models.MigrateGTFSReconciliationDecisions(tx); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := models.MigrateGTFSReconciliationApplications(tx); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	var run *models.GTFSReconciliationRun
@@ -308,6 +316,16 @@ func testPersistReconciliation(
 			targetVersionID,
 			otherNetworkID,
 			run.ID,
+		)
+	})
+
+	t.Run("apply_reconciliation", func(t *testing.T) {
+		testApplyReconciliation(
+			t,
+			tx,
+			repo,
+			networkID,
+			targetVersionID,
 		)
 	})
 }

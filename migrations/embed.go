@@ -10,3 +10,6 @@ var GTFSReconciliationSQL string
 
 //go:embed 0006_gtfs_reconciliation_decisions.sql
 var GTFSReconciliationDecisionsSQL string
+
+//go:embed 0007_gtfs_reconciliation_applications.sql
+var GTFSReconciliationApplicationsSQL string
