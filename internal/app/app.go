@@ -5,6 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/ptijjo/optiligne_back/config"
@@ -202,14 +207,12 @@ func New(cfg *config.Config) (*App, error) {
 	}
 
 	application := &App{
-		cfg:          cfg,
-		db:           db,
-		auth:         auth.NewHandler(authSvc),
-		catalog:      catalog.NewHandler(catSvc),
-		guidance:     guidance.NewHandler(guideSvc),
-		admin:        admin.NewHandler(adminSvc, authSvc),
-		importJobs:   importJobsHandler,
-		importWorker: importWorker,
+		cfg:      cfg,
+		db:       db,
+		auth:     auth.NewHandler(authSvc),
+		catalog:  catalog.NewHandler(catSvc),
+		guidance: guidance.NewHandler(guideSvc),
+		admin:    admin.NewHandler(adminSvc, authSvc),
 
 		hub: ws.NewHub(
 			guideSvc,
@@ -221,8 +224,13 @@ func New(cfg *config.Config) (*App, error) {
 			authSvc,
 		),
 
-		importJobs: importJobsHandler,
+		importJobs:   importJobsHandler,
+		importWorker: importWorker,
 	}
+
+	application.router = newRouter(application)
+
+	return application, nil
 
 	application.router = newRouter(application)
 
