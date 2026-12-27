@@ -78,10 +78,21 @@ type assignmentResponse struct {
 	RoutePresent bool       `json:"routePresent"`
 }
 
+type assignmentListItemResponse struct {
+	assignmentResponse
+
+	RouteShortName string `json:"routeShortName"`
+	RouteLongName  string `json:"routeLongName"`
+	OperatorCode   string `json:"operatorCode"`
+	OperatorName   string `json:"operatorName"`
+	DepotCode      string `json:"depotCode"`
+	DepotName      string `json:"depotName"`
+}
+
 type assignmentPageResponse struct {
-	Items   []assignmentResponse `json:"items"`
-	Offset  int                  `json:"offset"`
-	HasMore bool                 `json:"hasMore"`
+	Items   []assignmentListItemResponse `json:"items"`
+	Offset  int                          `json:"offset"`
+	HasMore bool                         `json:"hasMore"`
 }
 
 type createAssignmentRequest struct {
@@ -147,6 +158,23 @@ func toAssignmentResponse(
 	}
 }
 
+func toAssignmentListItemResponse(
+	in assignments.AssignmentView,
+) assignmentListItemResponse {
+	return assignmentListItemResponse{
+		assignmentResponse: toAssignmentResponse(
+			in.NetworkRouteAssignment,
+			in.RoutePresent,
+		),
+		RouteShortName: in.RouteShortName,
+		RouteLongName:  in.RouteLongName,
+		OperatorCode:   in.OperatorCode,
+		OperatorName:   in.OperatorName,
+		DepotCode:      in.DepotCode,
+		DepotName:      in.DepotName,
+	}
+}
+
 func (h *assignmentHandler) list(c *gin.Context) {
 	offset, err := strconv.Atoi(
 		c.DefaultQuery("offset", "0"),
@@ -172,7 +200,7 @@ func (h *assignmentHandler) list(c *gin.Context) {
 	}
 
 	items := make(
-		[]assignmentResponse,
+		[]assignmentListItemResponse,
 		0,
 		len(page.Items),
 	)
@@ -180,10 +208,7 @@ func (h *assignmentHandler) list(c *gin.Context) {
 	for _, item := range page.Items {
 		items = append(
 			items,
-			toAssignmentResponse(
-				item.NetworkRouteAssignment,
-				item.RoutePresent,
-			),
+			toAssignmentListItemResponse(item),
 		)
 	}
 

@@ -32,7 +32,13 @@ type CreateInput struct {
 type AssignmentView struct {
 	models.NetworkRouteAssignment `gorm:"embedded"`
 
-	RoutePresent bool
+	RoutePresent   bool
+	RouteShortName string
+	RouteLongName  string
+	OperatorCode   string
+	OperatorName   string
+	DepotCode      string
+	DepotName      string
 }
 
 type AssignmentPage struct {
@@ -244,23 +250,38 @@ func (r *Repository) ListForVersion(
 			}
 
 			if err := tx.Raw(`
-				SELECT
-					a.*,
-					EXISTS (
-						SELECT 1
-						FROM routes r
-						WHERE r.feed_version_id = ?
-							AND r.route_id = a.route_id
-					) AS route_present
-				FROM network_route_assignments a
-				WHERE a.network_id = ?
-				ORDER BY
-					a.route_id,
-					a.operator_id,
-					a.depot_id,
-					a.id
-				LIMIT ? OFFSET ?
-			`,
+    SELECT
+        a.*,
+        (r.id IS NOT NULL) AS route_present,
+        COALESCE(r.short_name, '') AS route_short_name,
+        COALESCE(r.long_name, '') AS route_long_name,
+        COALESCE(o.code, '') AS operator_code,
+        COALESCE(o.name, '') AS operator_name,
+        COALESCE(d.code, '') AS depot_code,
+        COALESCE(d.name, '') AS depot_name
+    FROM network_route_assignments a
+
+    LEFT JOIN routes r
+        ON r.feed_version_id = ?
+        AND r.route_id = a.route_id
+
+    JOIN operators o
+        ON o.id = a.operator_id
+
+    JOIN depots d
+        ON d.id = a.depot_id
+        AND d.operator_id = a.operator_id
+
+    WHERE a.network_id = ?
+
+    ORDER BY
+        a.route_id,
+        a.operator_id,
+        a.depot_id,
+        a.id
+
+    LIMIT ? OFFSET ?
+`,
 				versionID,
 				networkID,
 				assignmentPageSize+1,
