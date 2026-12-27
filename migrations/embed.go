@@ -13,3 +13,6 @@ var GTFSReconciliationDecisionsSQL string
 
 //go:embed 0007_gtfs_reconciliation_applications.sql
 var GTFSReconciliationApplicationsSQL string
+
+//go:embed 0008_network_route_assignments.sql
+var NetworkRouteAssignmentsSQL string
