@@ -78,6 +78,16 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 			"/:networkId/reconciliations/:runId",
 			h.getReconciliationRun,
 		)
+
+		g.POST(
+			"/:networkId/reconciliations/:runId/items/:itemId/decisions",
+			h.recordReconciliationDecision,
+		)
+
+		g.POST(
+			"/:networkId/reconciliations/:runId/apply",
+			h.applyReconciliationRun,
+		)
 	}
 }
 

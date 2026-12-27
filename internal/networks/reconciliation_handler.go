@@ -172,6 +172,54 @@ func writeReconciliationErr(c *gin.Context, err error) {
 			"Le nombre de corrections dépasse la limite autorisée.",
 		)
 
+	case errors.Is(err, overrides.ErrInvalidDecision):
+		response.Error(
+			c,
+			http.StatusBadRequest,
+			"invalid_reconciliation_decision",
+			"Décision de réconciliation invalide.",
+		)
+
+	case errors.Is(err, overrides.ErrReconciliationItemNotFound):
+		response.Error(
+			c,
+			http.StatusNotFound,
+			"reconciliation_item_not_found",
+			"Correction introuvable dans ce rapport.",
+		)
+
+	case errors.Is(err, overrides.ErrDecisionRevisionConflict):
+		response.Error(
+			c,
+			http.StatusConflict,
+			"decision_revision_conflict",
+			"La décision a changé. Actualisez le rapport.",
+		)
+
+	case errors.Is(err, overrides.ErrReconciliationStale):
+		response.Error(
+			c,
+			http.StatusConflict,
+			"reconciliation_stale",
+			"Le rapport est obsolète. Générez un nouveau rapport.",
+		)
+
+	case errors.Is(err, overrides.ErrReconciliationIncomplete):
+		response.Error(
+			c,
+			http.StatusConflict,
+			"reconciliation_incomplete",
+			"Certaines décisions doivent encore être confirmées.",
+		)
+
+	case errors.Is(err, overrides.ErrReconciliationAlreadyApplied):
+		response.Error(
+			c,
+			http.StatusConflict,
+			"reconciliation_already_applied",
+			"Ce rapport a déjà été appliqué.",
+		)
+
 	default:
 		log.Printf("reconciliation error: %v", err)
 

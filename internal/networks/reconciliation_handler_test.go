@@ -263,4 +263,13 @@ func testReconciliationHTTP(
 			}
 		}
 	})
+
+	t.Run("reconciliation_mutations", func(t *testing.T) {
+		testReconciliationMutationHTTP(
+			t,
+			tx,
+			catalog,
+			networkID,
+		)
+	})
 }
