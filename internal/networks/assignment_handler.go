@@ -32,6 +32,18 @@ type assignmentStore interface {
 		ctx context.Context,
 		in assignments.CreateInput,
 	) (*models.NetworkRouteAssignment, error)
+
+	Revoke(
+		ctx context.Context,
+		networkID, assignmentID, actor, reason string,
+		expectedRevision int64,
+	) (*models.NetworkRouteAssignment, error)
+
+	Restore(
+		ctx context.Context,
+		networkID, versionID, assignmentID, actor, reason string,
+		expectedRevision int64,
+	) (*models.NetworkRouteAssignment, error)
 }
 
 type assignmentHandler struct {
@@ -79,6 +91,16 @@ func registerAssignmentRoutes(
 	g.POST(
 		"/:networkId/versions/:versionId/assignments",
 		h.create,
+	)
+
+	g.POST(
+		"/:networkId/assignments/:assignmentId/revoke",
+		h.revoke,
+	)
+
+	g.POST(
+		"/:networkId/versions/:versionId/assignments/:assignmentId/restore",
+		h.restore,
 	)
 }
 
@@ -292,6 +314,27 @@ func writeAssignmentError(
 			c, http.StatusConflict,
 			"active_version",
 			"Cette version active ne peut pas être utilisée.",
+		)
+
+	case errors.Is(err, assignments.ErrAssignmentNotFound):
+		response.Error(
+			c, http.StatusNotFound,
+			"assignment_not_found",
+			"Affectation introuvable.",
+		)
+
+	case errors.Is(err, assignments.ErrRevisionConflict):
+		response.Error(
+			c, http.StatusConflict,
+			"revision_conflict",
+			"L'affectation a été modifiée. Veuillez actualiser.",
+		)
+
+	case errors.Is(err, assignments.ErrAssignmentState):
+		response.Error(
+			c, http.StatusConflict,
+			"assignment_state_conflict",
+			"L'état actuel de l'affectation ne permet pas cette opération.",
 		)
 
 	default:

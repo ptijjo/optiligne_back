@@ -16,14 +16,19 @@ import (
 )
 
 type stubAssignmentStore struct {
-	page        *assignments.AssignmentPage
-	out         *models.NetworkRouteAssignment
-	err         error
-	calls       int
-	networkID   string
-	versionID   string
-	offset      int
-	createInput assignments.CreateInput
+	page             *assignments.AssignmentPage
+	out              *models.NetworkRouteAssignment
+	err              error
+	calls            int
+	networkID        string
+	versionID        string
+	offset           int
+	createInput      assignments.CreateInput
+	assignmentID     string
+	actor            string
+	reason           string
+	expectedRevision int64
+	operation        string
 }
 
 func (s *stubAssignmentStore) ListForVersion(
@@ -366,4 +371,39 @@ func TestAssignmentRoutesRequireAuthentication(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (s *stubAssignmentStore) Revoke(
+	_ context.Context,
+	networkID, assignmentID, actor, reason string,
+	expectedRevision int64,
+) (*models.NetworkRouteAssignment, error) {
+	s.calls++
+
+	s.networkID = networkID
+	s.assignmentID = assignmentID
+	s.actor = actor
+	s.reason = reason
+	s.expectedRevision = expectedRevision
+	s.operation = "revoke"
+
+	return s.out, s.err
+}
+
+func (s *stubAssignmentStore) Restore(
+	_ context.Context,
+	networkID, versionID, assignmentID, actor, reason string,
+	expectedRevision int64,
+) (*models.NetworkRouteAssignment, error) {
+	s.calls++
+
+	s.networkID = networkID
+	s.versionID = versionID
+	s.assignmentID = assignmentID
+	s.actor = actor
+	s.reason = reason
+	s.expectedRevision = expectedRevision
+	s.operation = "restore"
+
+	return s.out, s.err
 }
