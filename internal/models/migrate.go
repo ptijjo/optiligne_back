@@ -38,6 +38,11 @@ func AutoMigrate(db *gorm.DB) error {
 	if err := MigrateManualOverrides(db); err != nil {
 		return err
 	}
+
+	if err := MigrateGTFSReconciliation(db); err != nil {
+		return err
+	}
+
 	return db.Exec(`
 		CREATE INDEX IF NOT EXISTS idx_shapes_geom
 		ON shapes USING GIST (geom)

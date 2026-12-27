@@ -309,6 +309,18 @@ func testReconciliationPreview(
 			t.Fatal("preview must not create or delete revisions")
 		}
 	})
+
+	t.Run("persist_reconciliation", func(t *testing.T) {
+		testPersistReconciliation(
+			t,
+			tx,
+			repo,
+			networkID,
+			baseVersionID,
+			targetVersionID,
+			otherNetworkID,
+		)
+	})
 }
 
 func TestDecodeStoredPosition(t *testing.T) {
