@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
+	"github.com/ptijjo/optiligne_back/internal/overrides"
 	"github.com/ptijjo/optiligne_back/pkg/response"
 )
 
@@ -93,6 +94,45 @@ func writeVersionCatalogErr(c *gin.Context, err error) {
 			http.StatusBadRequest,
 			"invalid_catalog_request",
 			"Paramètres invalides.",
+		)
+
+	case errors.Is(err, ErrCircuitNotFound),
+		errors.Is(err, overrides.ErrStopNotFound):
+
+		response.Error(
+			c,
+			http.StatusNotFound,
+			"circuit_element_not_found",
+			"Circuit ou arrêt introuvable.",
+		)
+
+	case errors.Is(err, ErrVersionActive),
+		errors.Is(err, overrides.ErrRevisionConflict),
+		errors.Is(err, overrides.ErrBaseVersionChanged):
+
+		response.Error(
+			c,
+			http.StatusConflict,
+			"correction_conflict",
+			"Cette correction ne peut pas être enregistrée. Actualisez le circuit.",
+		)
+
+	case errors.Is(err, overrides.ErrInvalidCorrection):
+
+		response.Error(
+			c,
+			http.StatusBadRequest,
+			"invalid_correction",
+			"Correction invalide.",
+		)
+
+	case errors.Is(err, ErrInvalidCircuit):
+
+		response.Error(
+			c,
+			http.StatusUnprocessableEntity,
+			"invalid_circuit",
+			"Les données du circuit sont invalides.",
 		)
 
 	default:

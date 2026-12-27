@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"github.com/ptijjo/optiligne_back/internal/models"
+	"github.com/ptijjo/optiligne_back/internal/overrides"
 	"github.com/ptijjo/optiligne_back/pkg/id"
-
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
@@ -189,5 +189,228 @@ func TestVersionCatalogIsolation(t *testing.T) {
 		if len(out.Items) != 0 {
 			t.Fatal("search must not return another version")
 		}
+	})
+
+	t.Run("versioned_stop_correction", func(t *testing.T) {
+		if err := tx.AutoMigrate(
+			&models.Stop{},
+			&models.StopTime{},
+		); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := models.MigrateManualOverrides(tx); err != nil {
+			t.Fatal(err)
+		}
+
+		for i := 1; i <= 2; i++ {
+			versionID := fmt.Sprintf("version-%d", i)
+			tripID := fmt.Sprintf("rge:T%d", i)
+
+			if err := tx.Exec(`
+				INSERT INTO stops (
+					id, feed_version_id, stop_id, name, lat, lon
+				)
+				VALUES (?, ?, ?, ?, ?, ?)
+			`,
+				id.New(),
+				versionID,
+				"rge:S1",
+				"Arrêt A",
+				49.0,
+				6.0,
+			).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			if err := tx.Exec(`
+				INSERT INTO stop_times (
+					id, feed_version_id, trip_id,
+					stop_id, stop_sequence,
+					arrival_sec, departure_sec
+				)
+				VALUES (?, ?, ?, ?, ?, ?, ?)
+			`,
+				id.New(),
+				versionID,
+				tripID,
+				"rge:S1",
+				1,
+				28800,
+				28800,
+			).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		before, err := repo.LoadCircuit(
+			ctx,
+			network.ID,
+			"version-1",
+			"rge:R1",
+			"rge:T1",
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if len(before.Stops) != 1 {
+			t.Fatal("expected one stop")
+		}
+
+		if before.HasOfficialShape ||
+			len(before.Shape.Coordinates) != 0 {
+			t.Fatal("missing shape must not generate fake geometry")
+		}
+
+		if before.Stops[0].Revision != 0 ||
+			!before.Stops[0].CanEdit {
+			t.Fatal("expected editable official stop")
+		}
+
+		correction, err := repo.SaveCircuitStopPosition(
+			ctx,
+			network.ID,
+			"version-1",
+			"rge:R1",
+			"rge:T1",
+			"rge:S1",
+			"admin-test",
+			0,
+			overrides.Position{
+				Lat: 49.1,
+				Lon: 6.1,
+			},
+		)
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if correction.Revision != 1 {
+			t.Fatal("expected revision 1")
+		}
+
+		after, err := repo.LoadCircuit(
+			ctx,
+			network.ID,
+			"version-1",
+			"rge:R1",
+			"rge:T1",
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		stop := after.Stops[0]
+
+		if stop.Lat != 49.1 || stop.Lng != 6.1 {
+			t.Fatal("expected corrected position")
+		}
+
+		if stop.OfficialLat != 49.0 ||
+			stop.OfficialLng != 6.0 {
+			t.Fatal("official position must remain unchanged")
+		}
+
+		if stop.Revision != 1 {
+			t.Fatal("expected persisted revision")
+		}
+
+		if stop.DepartureSec == nil ||
+			*stop.DepartureSec != 28800 {
+			t.Fatal("schedule must remain unchanged")
+		}
+
+		// Une correction ne doit pas être appliquée
+		// automatiquement à une autre version.
+		other, err := repo.LoadCircuit(
+			ctx,
+			network.ID,
+			"version-2",
+			"rge:R1",
+			"rge:T2",
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !other.Stops[0].NeedsRebase ||
+			other.Stops[0].CanEdit ||
+			other.Stops[0].Lat != 49.0 {
+			t.Fatal("another version requires reconciliation")
+		}
+
+		// Une ancienne révision ne peut pas écraser la nouvelle.
+		_, err = repo.SaveCircuitStopPosition(
+			ctx,
+			network.ID,
+			"version-1",
+			"rge:R1",
+			"rge:T1",
+			"rge:S1",
+			"admin-test",
+			0,
+			overrides.Position{
+				Lat: 49.2,
+				Lon: 6.2,
+			},
+		)
+
+		if !errors.Is(err, overrides.ErrRevisionConflict) {
+			t.Fatalf("expected revision conflict, got %v", err)
+		}
+
+		// Un arrêt absent de la course ne peut pas être modifié.
+		_, err = repo.SaveCircuitStopPosition(
+			ctx,
+			network.ID,
+			"version-1",
+			"rge:R1",
+			"rge:T1",
+			"unknown-stop",
+			"admin-test",
+			0,
+			overrides.Position{
+				Lat: 49.2,
+				Lon: 6.2,
+			},
+		)
+
+		if !errors.Is(err, overrides.ErrStopNotFound) {
+			t.Fatalf("expected stop not found, got %v", err)
+		}
+
+		// Les versions actives sont protégées.
+		if err := tx.Exec(`
+			UPDATE feed_versions
+			SET active = true
+			WHERE id = 'version-2'
+		`).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		_, err = repo.SaveCircuitStopPosition(
+			ctx,
+			network.ID,
+			"version-2",
+			"rge:R1",
+			"rge:T2",
+			"rge:S1",
+			"admin-test",
+			1,
+			overrides.Position{
+				Lat: 49.2,
+				Lon: 6.2,
+			},
+		)
+
+		if !errors.Is(err, ErrVersionActive) {
+			t.Fatalf("expected active version rejection, got %v", err)
+		}
+
+		t.Run("http", func(t *testing.T) {
+			testVersionCircuitHTTP(t, tx, repo)
+		})
 	})
 }

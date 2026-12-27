@@ -53,6 +53,16 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 			"/:networkId/versions/:versionId/trips",
 			h.listVersionTrips,
 		)
+
+		g.GET(
+			"/:networkId/versions/:versionId/circuit",
+			h.loadVersionCircuit,
+		)
+
+		g.PATCH(
+			"/:networkId/versions/:versionId/circuit/stops/position",
+			h.saveCircuitStopPosition,
+		)
 	}
 }
 
