@@ -298,4 +298,16 @@ func testPersistReconciliation(
 			run.ID,
 		)
 	})
+
+	t.Run("record_decisions", func(t *testing.T) {
+		testReconciliationDecisions(
+			t,
+			tx,
+			repo,
+			networkID,
+			targetVersionID,
+			otherNetworkID,
+			run.ID,
+		)
+	})
 }
