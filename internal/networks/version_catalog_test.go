@@ -518,6 +518,16 @@ func TestVersionCatalogIsolation(t *testing.T) {
 				t.Fatal("official position must remain unchanged")
 			}
 		})
+
+		t.Run("reconciliation_http", func(t *testing.T) {
+			testReconciliationHTTP(
+				t,
+				tx,
+				repo,
+				network.ID,
+				"version-2",
+			)
+		})
 	})
 
 }

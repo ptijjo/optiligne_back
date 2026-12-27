@@ -9,6 +9,10 @@ import (
 	"github.com/ptijjo/optiligne_back/pkg/id"
 
 	"gorm.io/gorm"
+
+	"errors"
+
+	"gorm.io/gorm/clause"
 )
 
 // CreateReconciliationRun persiste un instantané
@@ -16,6 +20,13 @@ import (
 //
 // Cette opération ne modifie ni les données officielles,
 // ni les corrections manuelles, ni la version active.
+
+const MaxReconciliationItems = 10000
+
+var ErrReconciliationTooLarge = errors.New(
+	"reconciliation_too_large",
+)
+
 func (r *Repository) CreateReconciliationRun(
 	ctx context.Context,
 	networkID string,
@@ -32,6 +43,57 @@ func (r *Repository) CreateReconciliationRun(
 
 	err := r.db.WithContext(ctx).Transaction(
 		func(tx *gorm.DB) error {
+			if err := LockNetworkForUpdate(
+				ctx,
+				tx,
+				networkID,
+			); err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrReconciliationVersionNotFound
+				}
+
+				return err
+			}
+
+			var version models.FeedVersion
+
+			err := tx.Clauses(clause.Locking{
+				Strength: "SHARE",
+			}).Where(
+				"network_id = ? AND id = ?",
+				networkID,
+				targetVersionID,
+			).Take(&version).Error
+
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrReconciliationVersionNotFound
+			}
+
+			if err != nil {
+				return err
+			}
+
+			if version.Active {
+				return ErrReconciliationTargetActive
+			}
+
+			var correctionCount int64
+
+			if err := tx.Model(&models.ManualOverride{}).
+				Where(`
+					network_id = ?
+					AND entity_kind = 'stop'
+					AND field = 'position'
+				`, networkID).
+				Distinct("entity_id").
+				Count(&correctionCount).Error; err != nil {
+				return err
+			}
+
+			if correctionCount > MaxReconciliationItems {
+				return ErrReconciliationTooLarge
+			}
+
 			repository := NewRepository(tx)
 
 			report, err := repository.PreviewStopPositions(

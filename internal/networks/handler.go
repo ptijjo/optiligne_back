@@ -63,6 +63,21 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 			"/:networkId/versions/:versionId/circuit/stops/position",
 			h.saveCircuitStopPosition,
 		)
+
+		g.POST(
+			"/:networkId/versions/:versionId/reconciliations",
+			h.createReconciliationRun,
+		)
+
+		g.GET(
+			"/:networkId/versions/:versionId/reconciliations",
+			h.listReconciliationRuns,
+		)
+
+		g.GET(
+			"/:networkId/reconciliations/:runId",
+			h.getReconciliationRun,
+		)
 	}
 }
 
