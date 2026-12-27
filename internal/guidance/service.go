@@ -2,6 +2,9 @@ package guidance
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"math"
 	"sync"
 	"time"
 
@@ -50,7 +53,8 @@ func NewService(db *gorm.DB, clock Clock, offRoute float64, lockOp string) *Serv
 	return &Service{db: db, clock: clock, offRoute: offRoute, lockOp: lockOp, sessions: map[string]*Session{}}
 }
 
-// Start crée une session si la course est dans le périmètre scolaire.
+// Start only opens sessions for an authorized operational feed. All data for
+// a new session is loaded from the same read snapshot, before registration.
 func (s *Service) Start(ctx context.Context, operatorCode, depotCode, tripID, date string) (*dto.StartResponse, error) {
 	if s.lockOp != "" {
 		operatorCode = s.lockOp
@@ -67,55 +71,74 @@ func (s *Service) Start(ctx context.Context, operatorCode, depotCode, tripID, da
 		return nil, catalog.ErrTripNotFound
 	}
 
-	// Même jointure périmètre que catalog.TripStops (pas d'EXISTS — scan bool fragile + tz).
-	var row struct {
-		FeedVersionID string
-		ShapeID       string
-		RouteType     int
-	}
-	err = s.db.WithContext(ctx).Raw(`
-		SELECT t.feed_version_id, t.shape_id, r.route_type
-		FROM trips t
-		JOIN routes r ON r.route_id = t.route_id AND r.feed_version_id = t.feed_version_id
-		JOIN route_assignments a ON a.route_id = t.route_id AND a.feed_version_id = t.feed_version_id
-		JOIN operators o ON o.id = a.operator_id
-		JOIN depots d ON d.id = a.depot_id
-		JOIN feed_versions fv ON fv.id = t.feed_version_id AND fv.active = true
-		WHERE o.code = ? AND d.code IN ? AND t.trip_id = ?
-	`, operatorCode, depots, tripID).Scan(&row).Error
+	var sess *Session
+	var shape dto.LineString
+	var mapStops []dto.StopPoint
+
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		trip, err := scope.ResolveActiveTrip(ctx, tx, operatorCode, depots, tripID)
+		if errors.Is(err, scope.ErrActiveEntityNotFound) || errors.Is(err, scope.ErrActiveEntityAmbiguous) {
+			return catalog.ErrTripNotFound
+		}
+		if err != nil {
+			return err
+		}
+
+		var stops []StopProg
+		var shapeLen float64
+
+		switch trip.FeedKind {
+		case models.FeedVersionEffective:
+			// Effective feeds have passed publication preflight. Never use
+			// approximate linear fractions or partial data if that invariant
+			// is not satisfied at guidance startup.
+			if err := checkEffectiveServiceDate(ctx, tx, trip, date); err != nil {
+				return err
+			}
+			shape, shapeLen, err = loadEffectiveShape(ctx, tx, trip.FeedVersionID, trip.ShapeID)
+			if err != nil {
+				return err
+			}
+			mapStops, stops, err = loadEffectiveStopProgress(ctx, tx, trip.FeedVersionID, trip.TripID)
+			if err != nil {
+				return err
+			}
+		case models.FeedVersionLegacy:
+			// Keep legacy fallback during transition. A dedicated reader
+			// binds old helper methods to the transaction without copying mu.
+			reader := &Service{db: tx}
+			mapStops = reader.loadStopPoints(ctx, trip.FeedVersionID, trip.TripID)
+			stops = reader.buildStopProg(ctx, trip.FeedVersionID, trip.TripID, mapStops)
+			shapeLen = geo.ShapeLengthM(ctx, tx, trip.FeedVersionID, trip.ShapeID)
+			shape = reader.loadShape(ctx, trip.FeedVersionID, trip.ShapeID)
+		default:
+			return catalog.ErrTripNotFound
+		}
+
+		sess = &Session{
+			ID:              id.New(),
+			TripID:          trip.TripID,
+			FeedVersionID:   trip.FeedVersionID,
+			ShapeID:         trip.ShapeID,
+			ServiceMidnight: midnight,
+			Stops:           stops,
+			ShapeLengthM:    shapeLen,
+		}
+		return nil
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
-	if row.FeedVersionID == "" {
-		return nil, catalog.ErrTripNotFound
-	}
-	if err := catalog.EnsureSchoolTrip(row.RouteType, true); err != nil {
-		return nil, err
-	}
 
-	mapStops := s.loadStopPoints(ctx, row.FeedVersionID, tripID)
-	stops := s.buildStopProg(ctx, row.FeedVersionID, tripID, mapStops)
-	shapeLen := geo.ShapeLengthM(ctx, s.db, row.FeedVersionID, row.ShapeID)
-
-	now := s.clock.Now()
-	sess := &Session{
-		ID:              id.New(),
-		TripID:          tripID,
-		FeedVersionID:   row.FeedVersionID,
-		ShapeID:         row.ShapeID,
-		ServiceMidnight: midnight,
-		Stops:           stops,
-		ShapeLengthM:    shapeLen,
-		LastSeen:        now,
-	}
 	s.mu.Lock()
+	sess.LastSeen = s.clock.Now()
+	s.pruneLocked(sess.LastSeen)
 	s.sessions[sess.ID] = sess
 	s.mu.Unlock()
 
-	shape := s.loadShape(ctx, row.FeedVersionID, row.ShapeID)
 	return &dto.StartResponse{
 		SessionID: sess.ID,
-		TripID:    tripID,
+		TripID:    sess.TripID,
 		Shape:     shape,
 		Stops:     mapStops,
 	}, nil
@@ -191,23 +214,23 @@ func (s *Service) loadStopPoints(ctx context.Context, feedVersionID, tripID stri
 	var rows []row
 	// 1. Préférer stop_fracs (même ordre que le guidage).
 	_ = s.db.WithContext(ctx).Raw(`
-		SELECT COALESCE(NULLIF(sf.stop_name, ''), s.name) AS name, s.lon, s.lat,
-			sf.arrival_sec AS arrival_sec, sf.stop_sequence AS sequence, sf.frac AS frac
-		FROM stop_fracs sf
-		JOIN stops s ON s.stop_id = sf.stop_id AND s.feed_version_id = sf.feed_version_id
-		WHERE sf.feed_version_id = ? AND sf.trip_id = ?
-		ORDER BY sf.stop_sequence
-	`, feedVersionID, tripID).Scan(&rows).Error
+                SELECT COALESCE(NULLIF(sf.stop_name, ''), s.name) AS name, s.lon, s.lat,
+                        sf.arrival_sec AS arrival_sec, sf.stop_sequence AS sequence, sf.frac AS frac
+                FROM stop_fracs sf
+                JOIN stops s ON s.stop_id = sf.stop_id AND s.feed_version_id = sf.feed_version_id
+                WHERE sf.feed_version_id = ? AND sf.trip_id = ?
+                ORDER BY sf.stop_sequence
+        `, feedVersionID, tripID).Scan(&rows).Error
 	if len(rows) == 0 {
 		// 2. Fallback stop_times si les fractions manquent.
 		_ = s.db.WithContext(ctx).Raw(`
-			SELECT s.name, s.lon, s.lat,
-				st.arrival_sec AS arrival_sec, st.stop_sequence AS sequence, 0::float8 AS frac
-			FROM stop_times st
-			JOIN stops s ON s.stop_id = st.stop_id AND s.feed_version_id = st.feed_version_id
-			WHERE st.feed_version_id = ? AND st.trip_id = ?
-			ORDER BY st.stop_sequence
-		`, feedVersionID, tripID).Scan(&rows).Error
+                        SELECT s.name, s.lon, s.lat,
+                                st.arrival_sec AS arrival_sec, st.stop_sequence AS sequence, 0::float8 AS frac
+                        FROM stop_times st
+                        JOIN stops s ON s.stop_id = st.stop_id AND s.feed_version_id = st.feed_version_id
+                        WHERE st.feed_version_id = ? AND st.trip_id = ?
+                        ORDER BY st.stop_sequence
+                `, feedVersionID, tripID).Scan(&rows).Error
 		n := len(rows)
 		for i := range rows {
 			if n > 1 {
@@ -261,35 +284,54 @@ func remainingMeters(sess *Session, frac, offsetM, offRouteM, lon, lat float64) 
 	return delta * sess.ShapeLengthM
 }
 
-// Update applique une position GPS.
+// Update uses the session's immutable feed ID, never the currently active feed.
 func (s *Service) Update(ctx context.Context, sessionID string, lat, lon float64) (*dto.Guidance, error) {
-	if lat < -90 || lat > 90 || lon < -180 || lon > 180 {
+	if !(lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
 		return nil, ErrInvalidPosition
 	}
 	s.mu.Lock()
 	s.pruneLocked(s.clock.Now())
 	sess := s.sessions[sessionID]
-	s.mu.Unlock()
 	if sess == nil {
+		s.mu.Unlock()
 		return nil, catalog.ErrTripNotFound
 	}
-	frac, offset, err := geo.Snap(ctx, s.db, sess.FeedVersionID, sess.ShapeID, lon, lat)
+	feedID, shapeID := sess.FeedVersionID, sess.ShapeID
+	s.mu.Unlock()
+
+	frac, offset, err := geo.Snap(ctx, s.db, feedID, shapeID, lon, lat)
 	if err != nil {
 		return nil, err
 	}
-	remaining := remainingMeters(sess, frac, offset, s.offRoute, lon, lat)
+	return s.applySessionPosition(sessionID, sess, frac, offset, lon, lat)
+}
+
+// Serialize session state changes, but never hold the global mutex over
+// a database query. Recheck identity after the snap, in case End or TTL
+// removed the session in the meantime.
+func (s *Service) applySessionPosition(sessionID string, expected *Session, frac, offset, lon, lat float64) (*dto.Guidance, error) {
+	if !(frac >= 0 && frac <= 1 && offset >= 0) || math.IsInf(offset, 0) {
+		return nil, ErrInvalidGuidanceData
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	now := s.clock.Now()
+	s.pruneLocked(now)
+	sess := s.sessions[sessionID]
+	if sess == nil || sess != expected {
+		return nil, catalog.ErrTripNotFound
+	}
+
+	remaining := remainingMeters(sess, frac, offset, s.offRoute, lon, lat)
 	out := Evaluate(Input{
 		Frac: frac, OffsetM: offset, PrevFrac: sess.PrevFrac, Stops: sess.Stops,
 		Now: now, ServiceMidnight: sess.ServiceMidnight, OffRouteM: s.offRoute,
 		RemainingM: remaining,
 	})
-	s.mu.Lock()
 	sess.LastSeen = now
 	if out.State != "ambiguous" {
 		sess.PrevFrac = out.Frac
 	}
-	s.mu.Unlock()
 	return &dto.Guidance{
 		Frac: out.Frac, OffsetM: out.OffsetM, NextStop: out.NextStop,
 		DelayS: out.DelayS, TravelS: out.TravelS, State: out.State,

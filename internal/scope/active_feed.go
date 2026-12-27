@@ -98,6 +98,8 @@ func ResolveActiveRoute(ctx context.Context, db *gorm.DB, operatorCode string, d
 }
 
 type ActiveTrip struct {
+	FeedKind      models.FeedVersionKind
+	ServiceID     string
 	FeedVersionID string
 	TripID        string
 	RouteID       string
@@ -151,7 +153,8 @@ func ResolveActiveTrip(ctx context.Context, db *gorm.DB, operatorCode string, de
 	}
 	var trips []ActiveTrip
 	err := db.WithContext(ctx).Raw(`
-		SELECT t.feed_version_id, t.trip_id, t.route_id, t.shape_id, r.route_type
+		SELECT t.feed_version_id, t.trip_id, t.route_id, t.shape_id, r.route_type,
+			fv.kind AS feed_kind, t.service_id
 		FROM trips t
 		JOIN routes r ON r.feed_version_id = t.feed_version_id
 			AND r.route_id = t.route_id
