@@ -8,13 +8,27 @@ import (
 	"gorm.io/gorm"
 )
 
+type PublicationCorrectionRevision struct {
+	OverrideID        string  `json:"overrideId"`
+	EntityKind        string  `json:"entityKind"`
+	EntityID          string  `json:"entityId"`
+	Field             string  `json:"field"`
+	Revision          int64   `json:"revision"`
+	BaseVersionID     string  `json:"baseVersionId"`
+	BaseValue         string  `json:"baseValue"`
+	DesiredValue      string  `json:"desiredValue"`
+	Disposition       string  `json:"disposition"`
+	IgnoredDecisionID *string `json:"ignoredDecisionId,omitempty"`
+}
+
 type PublicationCorrectionReadiness struct {
-	Total          int64 `json:"total"`
-	Ready          int64 `json:"ready"`
-	IgnoredMissing int64 `json:"ignoredMissing"`
-	Pending        int64 `json:"pending"`
-	Invalid        int64 `json:"invalid"`
-	Unsupported    int64 `json:"unsupported"`
+	Revisions      []PublicationCorrectionRevision `json:"-"`
+	Total          int64                           `json:"total"`
+	Ready          int64                           `json:"ready"`
+	IgnoredMissing int64                           `json:"ignoredMissing"`
+	Pending        int64                           `json:"pending"`
+	Invalid        int64                           `json:"invalid"`
+	Unsupported    int64                           `json:"unsupported"`
 }
 
 func (r PublicationCorrectionReadiness) Passed() bool {
@@ -25,18 +39,18 @@ func (r PublicationCorrectionReadiness) Passed() bool {
 }
 
 type publicationCorrectionRow struct {
-	ID            string
-	EntityKind    string
-	EntityID      string
-	Field         string
-	Revision      int64
-	BaseVersionID string
-	BaseValue     string
-	DesiredValue  string
-	StopRowID     string
-	Lat           *float64
-	Lon           *float64
-	Ignored       bool
+	ID                string
+	EntityKind        string
+	EntityID          string
+	Field             string
+	Revision          int64
+	BaseVersionID     string
+	BaseValue         string
+	DesiredValue      string
+	StopRowID         string
+	Lat               *float64
+	Lon               *float64
+	IgnoredDecisionID *string
 }
 
 func (r *Repository) PublicationCorrections(
@@ -102,8 +116,22 @@ func (r *Repository) PublicationCorrections(
 					continue
 				}
 
+				snapshot := PublicationCorrectionRevision{
+					OverrideID:    row.ID,
+					EntityKind:    row.EntityKind,
+					EntityID:      row.EntityID,
+					Field:         row.Field,
+					Revision:      row.Revision,
+					BaseVersionID: row.BaseVersionID,
+					BaseValue:     row.BaseValue,
+					DesiredValue:  row.DesiredValue,
+				}
+
 				if row.StopRowID == "" {
-					if row.Ignored {
+					if row.IgnoredDecisionID != nil {
+						snapshot.Disposition = "ignore_missing"
+						snapshot.IgnoredDecisionID = row.IgnoredDecisionID
+						report.Revisions = append(report.Revisions, snapshot)
 						report.IgnoredMissing++
 					} else {
 						report.Pending++
@@ -132,6 +160,8 @@ func (r *Repository) PublicationCorrections(
 					continue
 				}
 
+				snapshot.Disposition = "apply"
+				report.Revisions = append(report.Revisions, snapshot)
 				report.Ready++
 			}
 
@@ -181,8 +211,8 @@ SELECT
     COALESCE(s.id, '') AS stop_row_id,
     s.lat,
     s.lon,
-    EXISTS (
-        SELECT 1
+    (
+        SELECT d.id
         FROM gtfs_reconciliation_runs r
         JOIN gtfs_reconciliation_items i
           ON i.network_id = r.network_id
@@ -212,7 +242,9 @@ SELECT
           AND ai.new_override_id IS NULL
           AND d.action = 'ignore_missing'
           AND d.selected_value IS NULL
-    ) AS ignored
+        ORDER BY r.id, d.id
+        LIMIT 1
+    ) AS ignored_decision_id
 FROM latest o
 CROSS JOIN target p
 LEFT JOIN stops s

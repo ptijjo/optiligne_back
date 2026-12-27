@@ -49,6 +49,9 @@ type PreflightReport struct {
 	DistanceChecksPassed bool
 	Warnings             []PreflightIssue
 	ReadyForPreparation  bool
+
+	PreparationManifest    *PreparationManifest `json:"-"`
+	PreparationFingerprint string               `json:"preparationFingerprint,omitempty"`
 }
 
 func (r *Repository) Preflight(
@@ -141,6 +144,12 @@ func (r *Repository) PreflightWithPolicy(
 					report.CorrectionChecksPassed &&
 					report.ScheduleChecksPassed &&
 					report.DistanceChecksPassed
+
+			if report.ReadyForPreparation {
+				if err := snapshotPreparation(tx, report); err != nil {
+					return err
+				}
+			}
 
 			report.addBlocker(
 				"corrections_need_reconciliation",

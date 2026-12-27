@@ -232,6 +232,19 @@ func TestOperationalPreflight(t *testing.T) {
         )
     `)
 
+	exec(`
+        ALTER TABLE network_route_assignments
+        ADD COLUMN operator_id text NOT NULL DEFAULT 'operator-1',
+        ADD COLUMN depot_id text NOT NULL DEFAULT 'depot-1',
+        ADD COLUMN revision bigint NOT NULL DEFAULT 1
+    `)
+
+	exec(`
+        UPDATE network_route_assignments
+        SET depot_id = 'depot-2'
+        WHERE id = 'assignment-2'
+    `)
+
 	if err := models.MigrateFeedPublicationProvenance(tx); err != nil {
 		t.Fatal(err)
 	}
@@ -507,6 +520,156 @@ func TestOperationalPreflight(t *testing.T) {
 
 		t.Fatalf("missing correction blocker %q", code)
 	}
+
+	t.Run("stable_preparation_fingerprint", func(t *testing.T) {
+		first := inspect(t, "source-1")
+		second := inspect(t, "source-1")
+
+		if !first.ReadyForPreparation ||
+			first.PreparationManifest == nil ||
+			len(first.PreparationFingerprint) != 64 ||
+			first.PreparationFingerprint != second.PreparationFingerprint {
+			t.Fatal("preparation fingerprint is not stable")
+		}
+
+		if len(first.PreparationManifest.Assignments) != 2 {
+			t.Fatal("unexpected assignment snapshot")
+		}
+	})
+
+	t.Run("assignment_revision_changes_fingerprint", func(t *testing.T) {
+		if err := tx.SavePoint("assignment_snapshot").Error; err != nil {
+			t.Fatal(err)
+		}
+		defer tx.RollbackTo("assignment_snapshot")
+
+		before := inspect(t, "source-1")
+
+		exec(`
+            UPDATE network_route_assignments
+            SET revision = 2
+            WHERE id = 'assignment-1'
+        `)
+
+		after := inspect(t, "source-1")
+
+		if !after.ReadyForPreparation ||
+			before.PreparationFingerprint == after.PreparationFingerprint {
+			t.Fatal("assignment revision change not detected")
+		}
+	})
+
+	t.Run("revocation_changes_fingerprint", func(t *testing.T) {
+		if err := tx.SavePoint("revoked_snapshot").Error; err != nil {
+			t.Fatal(err)
+		}
+		defer tx.RollbackTo("revoked_snapshot")
+
+		before := inspect(t, "source-1")
+
+		exec(`
+            UPDATE network_route_assignments
+            SET revision = 2, revoked_at = now()
+            WHERE id = 'assignment-1'
+        `)
+
+		after := inspect(t, "source-1")
+
+		if !after.ReadyForPreparation ||
+			after.PreparationManifest == nil ||
+			len(after.PreparationManifest.Assignments) != 1 ||
+			before.PreparationFingerprint == after.PreparationFingerprint {
+			t.Fatal("revocation not detected")
+		}
+	})
+
+	t.Run("correction_revision_changes_fingerprint", func(t *testing.T) {
+		if err := tx.SavePoint("correction_snapshot").Error; err != nil {
+			t.Fatal(err)
+		}
+		defer tx.RollbackTo("correction_snapshot")
+
+		before := inspect(t, "source-1")
+
+		exec(`
+            INSERT INTO manual_overrides (
+                id, network_id, entity_kind, entity_id, field,
+                revision, base_version_id,
+                base_value, desired_value, requested_by
+            )
+            VALUES (
+                'manifest-correction-1', 'network-rge', 'stop', 'S1',
+                'position', 1, 'source-1',
+                '{"lat":49.0,"lon":6.7}',
+                '{"lat":49.0,"lon":6.7}',
+                'admin-1'
+            )
+        `)
+
+		first := inspect(t, "source-1")
+
+		if !first.ReadyForPreparation ||
+			first.PreparationManifest == nil ||
+			len(first.PreparationManifest.Corrections) != 1 ||
+			first.PreparationFingerprint == before.PreparationFingerprint {
+			t.Fatal("new correction not detected")
+		}
+
+		exec(`
+            INSERT INTO manual_overrides (
+                id, network_id, entity_kind, entity_id, field,
+                revision, base_version_id,
+                base_value, desired_value, requested_by
+            )
+            VALUES (
+                'manifest-correction-2', 'network-rge', 'stop', 'S1',
+                'position', 2, 'source-1',
+                '{"lat":49.0,"lon":6.7}',
+                '{"lat":49.0,"lon":6.7}',
+                'admin-1'
+            )
+        `)
+
+		second := inspect(t, "source-1")
+
+		if !second.ReadyForPreparation ||
+			second.PreparationManifest == nil ||
+			second.PreparationManifest.Corrections[0].Revision != 2 ||
+			first.PreparationFingerprint == second.PreparationFingerprint {
+			t.Fatal("correction revision change not detected")
+		}
+	})
+
+	t.Run("policy_changes_fingerprint", func(t *testing.T) {
+		before := inspect(t, "source-1")
+
+		after, err := repo.PreflightWithPolicy(
+			ctx, "network-rge", "source-1",
+			DistancePolicy{
+				WarningAboveM:  40,
+				BlockingAboveM: 120,
+			},
+		)
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !after.ReadyForPreparation ||
+			before.PreparationFingerprint == after.PreparationFingerprint {
+			t.Fatal("distance policy change not detected")
+		}
+	})
+
+	t.Run("blocked_report_has_no_fingerprint", func(t *testing.T) {
+		report := inspect(t, "source-3")
+
+		if report.ReadyForPreparation ||
+			report.PreparationFingerprint != "" ||
+			report.PreparationManifest != nil {
+			t.Fatal("blocked source received preparation fingerprint")
+		}
+	})
 
 	t.Run("valid_stop_distances", func(t *testing.T) {
 		report := inspect(t, "source-1")
@@ -832,6 +995,24 @@ func TestOperationalPreflight(t *testing.T) {
 			report.Corrections.Ready != 1 {
 			t.Fatalf("unexpected corrections: %+v", report.Corrections)
 		}
+	})
+
+	t.Run("orphan_snapshot_records_applied_decision", func(t *testing.T) {
+		report := inspect(t, "source-1")
+
+		for _, revision := range report.Corrections.Revisions {
+			if revision.OverrideID == "orphan-1" {
+				if revision.Disposition != "ignore_missing" ||
+					revision.IgnoredDecisionID == nil ||
+					*revision.IgnoredDecisionID != "decision-1" {
+					t.Fatalf("unexpected orphan snapshot: %+v", revision)
+				}
+
+				return
+			}
+		}
+
+		t.Fatal("ignored correction missing from snapshot")
 	})
 
 	t.Run("orphan_reappears", func(t *testing.T) {
