@@ -150,6 +150,7 @@ func (r *Repository) Create(
 				OperatorID: in.OperatorID,
 				DepotID:    in.DepotID,
 				CreatedBy:  in.CreatedBy,
+				Revision:   1,
 			}
 
 			result := tx.Clauses(clause.OnConflict{
@@ -170,7 +171,13 @@ func (r *Repository) Create(
 				return ErrAlreadyAssigned
 			}
 
-			return nil
+			return recordAssignmentEvent(
+				tx,
+				assignment,
+				"created",
+				in.CreatedBy,
+				nil,
+			)
 		},
 	)
 

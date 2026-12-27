@@ -16,4 +16,10 @@ var (
 	ErrInvalidDepot = errors.New("depot does not belong to operator")
 
 	ErrAlreadyAssigned = errors.New("route already assigned")
+
+	ErrAssignmentNotFound = errors.New("assignment not found")
+
+	ErrRevisionConflict = errors.New("assignment revision conflict")
+
+	ErrAssignmentState = errors.New("invalid assignment state")
 )

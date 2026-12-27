@@ -16,3 +16,6 @@ var GTFSReconciliationApplicationsSQL string
 
 //go:embed 0008_network_route_assignments.sql
 var NetworkRouteAssignmentsSQL string
+
+//go:embed 0009_network_route_assignment_events.sql
+var NetworkRouteAssignmentEventsSQL string

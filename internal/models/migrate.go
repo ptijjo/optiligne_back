@@ -54,6 +54,9 @@ func AutoMigrate(db *gorm.DB) error {
 	if err := MigrateNetworkRouteAssignments(db); err != nil {
 		return err
 	}
+	if err := MigrateNetworkRouteAssignmentEvents(db); err != nil {
+		return err
+	}
 
 	return db.Exec(`
 		CREATE INDEX IF NOT EXISTS idx_shapes_geom

@@ -76,6 +76,12 @@ func TestRouteAssignments(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	for i := 0; i < 2; i++ {
+		if err := models.MigrateNetworkRouteAssignmentEvents(tx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	rge := "network-rge"
 	casas := "network-casas"
 
@@ -418,5 +424,180 @@ func TestRouteAssignments(t *testing.T) {
 		if count != 5 {
 			t.Fatalf("expected 5 routes, got %d", count)
 		}
+	})
+
+	t.Run("assignment_lifecycle", func(t *testing.T) {
+		var assignment models.NetworkRouteAssignment
+
+		if err := tx.
+			Where(
+				"network_id = ? AND route_id = ? AND depot_id = ?",
+				rge,
+				"rge:R1",
+				"depot-1",
+			).
+			Take(&assignment).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		if assignment.Revision != 1 {
+			t.Fatal("expected initial revision 1")
+		}
+
+		t.Run("reject_empty_reason", func(t *testing.T) {
+			_, err := repo.Revoke(
+				ctx, rge, assignment.ID,
+				"admin-2", "   ", 1,
+			)
+
+			if !errors.Is(err, ErrInvalidAssignment) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+
+		t.Run("reject_wrong_network", func(t *testing.T) {
+			_, err := repo.Revoke(
+				ctx, casas, assignment.ID,
+				"admin-2", "Test", 1,
+			)
+
+			if !errors.Is(err, ErrAssignmentNotFound) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+
+		t.Run("revoke_assignment", func(t *testing.T) {
+			out, err := repo.Revoke(
+				ctx, rge, assignment.ID,
+				"admin-2", "Fin du contrat", 1,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if out.Revision != 2 ||
+				out.RevokedAt == nil ||
+				out.RevokedBy == nil ||
+				*out.RevokedBy != "admin-2" {
+				t.Fatalf("unexpected assignment: %+v", out)
+			}
+		})
+
+		t.Run("reject_stale_revision", func(t *testing.T) {
+			_, err := repo.Revoke(
+				ctx, rge, assignment.ID,
+				"admin-3", "Test", 1,
+			)
+
+			if !errors.Is(err, ErrRevisionConflict) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+
+		t.Run("reject_already_revoked", func(t *testing.T) {
+			_, err := repo.Revoke(
+				ctx, rge, assignment.ID,
+				"admin-3", "Test", 2,
+			)
+
+			if !errors.Is(err, ErrAssignmentState) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+
+		t.Run("reject_restore_missing_route", func(t *testing.T) {
+			_, err := repo.Restore(
+				ctx, rge, "version-2", assignment.ID,
+				"admin-3", "Nouveau contrat", 2,
+			)
+
+			if !errors.Is(err, ErrRouteNotFound) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+
+		t.Run("restore_assignment", func(t *testing.T) {
+			out, err := repo.Restore(
+				ctx, rge, "version-1", assignment.ID,
+				"admin-3", "Nouveau contrat", 2,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if out.Revision != 3 ||
+				out.RevokedAt != nil ||
+				out.RevokedBy != nil ||
+				out.CreatedBy != "admin-1" {
+				t.Fatalf("unexpected assignment: %+v", out)
+			}
+
+			var restored bool
+
+			if err := tx.Raw(`
+	SELECT
+		revoked_at IS NULL
+		AND revoked_by IS NULL
+	FROM network_route_assignments
+	WHERE id = ?
+`, assignment.ID).Scan(&restored).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			if !restored {
+				t.Fatal("revocation fields must be NULL in PostgreSQL")
+			}
+		})
+
+		t.Run("preserve_event_history", func(t *testing.T) {
+			type event struct {
+				Revision    int64
+				Action      string
+				RequestedBy string
+				Reason      *string
+			}
+
+			var events []event
+
+			if err := tx.
+				Table("network_route_assignment_events").
+				Where("assignment_id = ?", assignment.ID).
+				Order("revision ASC").
+				Scan(&events).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			if len(events) != 3 {
+				t.Fatalf("expected 3 events, got %d", len(events))
+			}
+
+			expectedActions := []string{
+				"created",
+				"revoked",
+				"restored",
+			}
+
+			expectedAuthors := []string{
+				"admin-1",
+				"admin-2",
+				"admin-3",
+			}
+
+			for i, event := range events {
+				if event.Revision != int64(i+1) ||
+					event.Action != expectedActions[i] ||
+					event.RequestedBy != expectedAuthors[i] {
+					t.Fatalf("unexpected event: %+v", event)
+				}
+			}
+
+			if events[0].Reason != nil ||
+				events[1].Reason == nil ||
+				*events[1].Reason != "Fin du contrat" ||
+				events[2].Reason == nil ||
+				*events[2].Reason != "Nouveau contrat" {
+				t.Fatal("event reasons must be preserved")
+			}
+		})
 	})
 }
