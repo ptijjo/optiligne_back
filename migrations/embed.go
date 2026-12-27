@@ -22,3 +22,6 @@ var NetworkRouteAssignmentEventsSQL string
 
 //go:embed 0010_feed_publication_provenance.sql
 var FeedPublicationProvenanceSQL string
+
+//go:embed 0011_feed_publication_builds.sql
+var FeedPublicationBuildsSQL string
