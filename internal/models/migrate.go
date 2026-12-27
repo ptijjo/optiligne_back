@@ -22,6 +22,7 @@ func AutoMigrate(db *gorm.DB) error {
 		&RouteAssignment{},
 		&AdminUser{},
 		&RefreshToken{},
+		&GTFSImportJob{},
 	); err != nil {
 		return err
 	}
