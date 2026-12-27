@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/ptijjo/optiligne_back/internal/models"
+	"github.com/ptijjo/optiligne_back/internal/overrides"
 	"gorm.io/gorm"
 )
 
@@ -37,6 +38,8 @@ type PreflightReport struct {
 	Stats                   PreflightStats
 	Blockers                []PreflightIssue
 	OperationalChecksPassed bool
+	Corrections             overrides.PublicationCorrectionReadiness
+	CorrectionChecksPassed  bool
 }
 
 func (r *Repository) Preflight(
@@ -74,6 +77,29 @@ func (r *Repository) Preflight(
 			}
 
 			report.evaluateOperationalChecks()
+
+			corrections, err := overrides.NewRepository(tx).
+				PublicationCorrections(ctx, networkID, versionID)
+
+			if err != nil {
+				return err
+			}
+
+			report.Corrections = *corrections
+			report.CorrectionChecksPassed = corrections.Passed()
+
+			report.addBlocker(
+				"corrections_need_reconciliation",
+				corrections.Pending,
+			)
+			report.addBlocker(
+				"invalid_manual_corrections",
+				corrections.Invalid,
+			)
+			report.addBlocker(
+				"unsupported_manual_corrections",
+				corrections.Unsupported,
+			)
 
 			return nil
 		},

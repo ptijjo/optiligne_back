@@ -152,6 +152,35 @@ func TestOperationalPreflight(t *testing.T) {
 		exec(statement)
 	}
 
+	exec(`
+        CREATE TABLE networks (
+            id varchar(32) PRIMARY KEY
+        )
+    `)
+
+	exec(`
+        INSERT INTO networks VALUES
+            ('network-rge'), ('network-casas')
+    `)
+
+	exec(`
+        CREATE UNIQUE INDEX ux_test_feed_version_scope
+        ON feed_versions (network_id, id)
+    `)
+
+	migrations := []func(*gorm.DB) error{
+		models.MigrateManualOverrides,
+		models.MigrateGTFSReconciliation,
+		models.MigrateGTFSReconciliationDecisions,
+		models.MigrateGTFSReconciliationApplications,
+	}
+
+	for _, migrate := range migrations {
+		if err := migrate(tx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	if err := models.MigrateFeedPublicationProvenance(tx); err != nil {
 		t.Fatal(err)
 	}
@@ -405,6 +434,248 @@ func TestOperationalPreflight(t *testing.T) {
 		if report.Source.Active ||
 			!report.OperationalChecksPassed {
 			t.Fatalf("unexpected final report: %+v", report)
+		}
+	})
+
+	assertCorrectionBlocker := func(
+		t *testing.T,
+		report *PreflightReport,
+		code string,
+	) {
+		t.Helper()
+
+		if report.CorrectionChecksPassed {
+			t.Fatal("corrections must be blocked")
+		}
+
+		for _, issue := range report.Blockers {
+			if issue.Code == code && issue.Count > 0 {
+				return
+			}
+		}
+
+		t.Fatalf("missing correction blocker %q", code)
+	}
+
+	t.Run("no_manual_corrections", func(t *testing.T) {
+		report := inspect(t, "source-1")
+
+		if report.Corrections.Total != 0 ||
+			!report.CorrectionChecksPassed {
+			t.Fatalf("unexpected corrections: %+v", report.Corrections)
+		}
+	})
+
+	t.Run("correction_on_previous_version", func(t *testing.T) {
+		exec(`
+            INSERT INTO stops VALUES
+                ('old-s1', 'source-2', 'S1', 49.0, 6.7),
+                ('old-s9', 'source-2', 'S9', 49.2, 6.9)
+        `)
+
+		exec(`
+            INSERT INTO manual_overrides (
+                id, network_id, entity_kind, entity_id,
+                field, revision, base_version_id,
+                base_value, desired_value, requested_by
+            )
+            VALUES (
+                'correction-1', 'network-rge', 'stop', 'S1',
+                'position', 1, 'source-2',
+                '{"lat":49.0,"lon":6.7}',
+                '{"lat":49.01,"lon":6.7}',
+                'admin-1'
+            )
+        `)
+
+		report := inspect(t, "source-1")
+
+		assertCorrectionBlocker(
+			t, report, "corrections_need_reconciliation",
+		)
+
+		if report.Corrections.Pending != 1 {
+			t.Fatalf("unexpected corrections: %+v", report.Corrections)
+		}
+	})
+
+	t.Run("latest_revision_on_target", func(t *testing.T) {
+		exec(`
+            INSERT INTO manual_overrides (
+                id, network_id, entity_kind, entity_id,
+                field, revision, base_version_id,
+                base_value, desired_value, requested_by
+            )
+            VALUES (
+                'correction-2', 'network-rge', 'stop', 'S1',
+                'position', 2, 'source-1',
+                '{"lat":49.0,"lon":6.7}',
+                '{"lat":49.01,"lon":6.7}',
+                'admin-1'
+            )
+        `)
+
+		report := inspect(t, "source-1")
+
+		if !report.CorrectionChecksPassed ||
+			report.Corrections.Total != 1 ||
+			report.Corrections.Ready != 1 {
+			t.Fatalf("unexpected corrections: %+v", report.Corrections)
+		}
+	})
+
+	t.Run("orphan_requires_applied_decision", func(t *testing.T) {
+		exec(`
+            INSERT INTO manual_overrides (
+                id, network_id, entity_kind, entity_id,
+                field, revision, base_version_id,
+                base_value, desired_value, requested_by
+            )
+            VALUES (
+                'orphan-1', 'network-rge', 'stop', 'S9',
+                'position', 1, 'source-2',
+                '{"lat":49.2,"lon":6.9}',
+                '{"lat":49.21,"lon":6.9}',
+                'admin-1'
+            )
+        `)
+
+		assertCorrectionBlocker(
+			t, inspect(t, "source-1"),
+			"corrections_need_reconciliation",
+		)
+
+		exec(`
+            INSERT INTO gtfs_reconciliation_runs (
+                id, network_id, target_version_id, requested_by
+            )
+            VALUES (
+                'run-1', 'network-rge', 'source-1', 'admin-1'
+            )
+        `)
+
+		exec(`
+            INSERT INTO gtfs_reconciliation_items (
+                id, run_id, network_id,
+                override_id, override_revision, entity_id,
+                base_value, desired_value, status
+            )
+            SELECT
+                'item-1', 'run-1', network_id,
+                id, revision, entity_id,
+                base_value, desired_value, 'orphaned'
+            FROM manual_overrides
+            WHERE id = 'orphan-1'
+        `)
+
+		exec(`
+            INSERT INTO gtfs_reconciliation_decisions (
+                id, network_id, run_id, item_id,
+                revision, action, requested_by
+            )
+            VALUES (
+                'decision-1', 'network-rge', 'run-1', 'item-1',
+                1, 'ignore_missing', 'admin-1'
+            )
+        `)
+
+		assertCorrectionBlocker(
+			t, inspect(t, "source-1"),
+			"corrections_need_reconciliation",
+		)
+
+		exec(`
+            INSERT INTO gtfs_reconciliation_applications (
+                run_id, network_id, requested_by
+            )
+            VALUES ('run-1', 'network-rge', 'admin-1')
+        `)
+
+		exec(`
+            INSERT INTO gtfs_reconciliation_application_items (
+                item_id, network_id, run_id, decision_id
+            )
+            VALUES (
+                'item-1', 'network-rge', 'run-1', 'decision-1'
+            )
+        `)
+
+		report := inspect(t, "source-1")
+
+		if !report.CorrectionChecksPassed ||
+			report.Corrections.IgnoredMissing != 1 ||
+			report.Corrections.Ready != 1 {
+			t.Fatalf("unexpected corrections: %+v", report.Corrections)
+		}
+	})
+
+	t.Run("orphan_reappears", func(t *testing.T) {
+		exec(`
+            INSERT INTO stops VALUES
+                ('new-s9', 'source-1', 'S9', 49.2, 6.9)
+        `)
+
+		assertCorrectionBlocker(
+			t, inspect(t, "source-1"),
+			"corrections_need_reconciliation",
+		)
+
+		exec("DELETE FROM stops WHERE id = 'new-s9'")
+	})
+
+	t.Run("new_revision_invalidates_previous_decision", func(t *testing.T) {
+		exec(`
+            INSERT INTO manual_overrides (
+                id, network_id, entity_kind, entity_id,
+                field, revision, base_version_id,
+                base_value, desired_value, requested_by
+            )
+            VALUES (
+                'orphan-2', 'network-rge', 'stop', 'S9',
+                'position', 2, 'source-2',
+                '{"lat":49.2,"lon":6.9}',
+                '{"lat":49.22,"lon":6.9}',
+                'admin-1'
+            )
+        `)
+
+		report := inspect(t, "source-1")
+
+		assertCorrectionBlocker(
+			t, report, "corrections_need_reconciliation",
+		)
+
+		if report.Corrections.IgnoredMissing != 0 {
+			t.Fatal("stale orphan decision accepted")
+		}
+	})
+
+	t.Run("detect_changed_official_base", func(t *testing.T) {
+		exec("UPDATE stops SET lat = 49.001 WHERE id = 'stop-1'")
+
+		report := inspect(t, "source-1")
+
+		assertCorrectionBlocker(
+			t, report, "invalid_manual_corrections",
+		)
+
+		if report.Corrections.Invalid != 1 {
+			t.Fatalf("unexpected corrections: %+v", report.Corrections)
+		}
+
+		exec("UPDATE stops SET lat = 49.0 WHERE id = 'stop-1'")
+	})
+
+	t.Run("preserve_all_override_revisions", func(t *testing.T) {
+		var count int64
+
+		if err := tx.Table("manual_overrides").
+			Count(&count).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		if count != 4 {
+			t.Fatalf("expected 4 immutable revisions, got %d", count)
 		}
 	})
 }
