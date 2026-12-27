@@ -412,5 +412,112 @@ func TestVersionCatalogIsolation(t *testing.T) {
 		t.Run("http", func(t *testing.T) {
 			testVersionCircuitHTTP(t, tx, repo)
 		})
+
+		t.Run("preserve_historical_correction_after_rebase", func(t *testing.T) {
+			// Réactivation de l'édition de la version cible
+			// uniquement dans les données de test.
+			if err := tx.Exec(`
+				UPDATE feed_versions
+				SET active = false
+				WHERE id = 'version-2'
+			`).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			before, err := repo.LoadCircuit(
+				ctx,
+				network.ID,
+				"version-1",
+				"rge:R1",
+				"rge:T1",
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			original := before.Stops[0]
+
+			if original.Revision == 0 {
+				t.Fatal("expected an existing manual correction")
+			}
+
+			// Simulation du résultat d'une future réconciliation.
+			// On ajoute une révision sans modifier la précédente.
+			rebased := models.ManualOverride{
+				ID:            id.New(),
+				NetworkID:     network.ID,
+				EntityKind:    "stop",
+				EntityID:      "rge:S1",
+				Field:         "position",
+				Revision:      original.Revision + 1,
+				BaseVersionID: "version-2",
+				BaseValue:     `{"lat":49,"lon":6}`,
+				DesiredValue:  `{"lat":49.7,"lon":6.7}`,
+				RequestedBy:   "admin-test",
+			}
+
+			if err := tx.Create(&rebased).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			// L'ancienne version conserve sa position corrigée.
+			historical, err := repo.LoadCircuit(
+				ctx,
+				network.ID,
+				"version-1",
+				"rge:R1",
+				"rge:T1",
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			oldStop := historical.Stops[0]
+
+			if oldStop.Lat != original.Lat ||
+				oldStop.Lng != original.Lng {
+				t.Fatal("historical correction must be preserved")
+			}
+
+			if oldStop.Revision != original.Revision {
+				t.Fatal("historical revision must be preserved")
+			}
+
+			if oldStop.CanEdit || !oldStop.NeedsRebase {
+				t.Fatal("historical correction must be read-only")
+			}
+
+			// La nouvelle version utilise la nouvelle révision.
+			current, err := repo.LoadCircuit(
+				ctx,
+				network.ID,
+				"version-2",
+				"rge:R1",
+				"rge:T2",
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			newStop := current.Stops[0]
+
+			if newStop.Lat != 49.7 || newStop.Lng != 6.7 {
+				t.Fatal("expected rebased position")
+			}
+
+			if newStop.Revision != rebased.Revision {
+				t.Fatal("expected latest revision")
+			}
+
+			if !newStop.CanEdit || newStop.NeedsRebase {
+				t.Fatal("rebased correction must be editable")
+			}
+
+			if newStop.OfficialLat != 49 ||
+				newStop.OfficialLng != 6 {
+				t.Fatal("official position must remain unchanged")
+			}
+		})
 	})
+
 }

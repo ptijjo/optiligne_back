@@ -144,52 +144,64 @@ func (r *VersionCatalog) LoadCircuit(
 	}
 
 	type stopRow struct {
-		StopID        string
-		StopRowID     string
-		Name          string
-		StopSequence  int
-		Lat           float64
-		Lon           float64
-		ArrivalSec    *int
-		DepartureSec  *int
-		Revision      int64
-		BaseVersionID string
-		DesiredValue  string
+		StopID         string
+		StopRowID      string
+		Name           string
+		StopSequence   int
+		Lat            float64
+		Lon            float64
+		ArrivalSec     *int
+		DepartureSec   *int
+		LatestRevision int64 `gorm:"column:latest_revision"`
+		Revision       int64 `gorm:"column:revision"`
+		DesiredValue   string
 	}
 
 	var rows []stopRow
 
 	err = r.db.WithContext(ctx).Raw(`
-		SELECT
-			st.stop_id,
-			COALESCE(s.id, '') AS stop_row_id,
-			COALESCE(s.name, '') AS name,
-			st.stop_sequence,
-			s.lat,
-			s.lon,
-			st.arrival_sec,
-			st.departure_sec,
-			COALESCE(ov.revision, 0) AS revision,
-			COALESCE(ov.base_version_id, '') AS base_version_id,
-			COALESCE(ov.desired_value::text, '') AS desired_value
-		FROM stop_times st
-		LEFT JOIN stops s
-			ON s.stop_id = st.stop_id
-			AND s.feed_version_id = st.feed_version_id
-		LEFT JOIN LATERAL (
-			SELECT revision, base_version_id, desired_value
-			FROM manual_overrides
-			WHERE network_id = ?
-				AND entity_kind = 'stop'
-				AND entity_id = st.stop_id
-				AND field = 'position'
-			ORDER BY revision DESC
-			LIMIT 1
-		) ov ON TRUE
-		WHERE st.feed_version_id = ?
-			AND st.trip_id = ?
-		ORDER BY st.stop_sequence
-	`,
+    SELECT
+        st.stop_id,
+        COALESCE(s.id, '') AS stop_row_id,
+        COALESCE(s.name, '') AS name,
+        st.stop_sequence,
+        s.lat,
+        s.lon,
+        st.arrival_sec,
+        st.departure_sec,
+        COALESCE(latest.revision, 0) AS latest_revision,
+        COALESCE(historical.revision, 0) AS revision,
+        COALESCE(historical.desired_value::text, '') AS desired_value
+    FROM stop_times st
+    LEFT JOIN stops s
+        ON s.stop_id = st.stop_id
+        AND s.feed_version_id = st.feed_version_id
+    LEFT JOIN LATERAL (
+        SELECT revision
+        FROM manual_overrides
+        WHERE network_id = ?
+            AND entity_kind = 'stop'
+            AND entity_id = st.stop_id
+            AND field = 'position'
+        ORDER BY revision DESC
+        LIMIT 1
+    ) latest ON TRUE
+    LEFT JOIN LATERAL (
+        SELECT revision, desired_value
+        FROM manual_overrides
+        WHERE network_id = ?
+            AND entity_kind = 'stop'
+            AND entity_id = st.stop_id
+            AND field = 'position'
+            AND base_version_id = st.feed_version_id
+        ORDER BY revision DESC
+        LIMIT 1
+    ) historical ON TRUE
+    WHERE st.feed_version_id = ?
+        AND st.trip_id = ?
+    ORDER BY st.stop_sequence
+`,
+		networkID,
 		networkID,
 		versionID,
 		tripID,
@@ -226,32 +238,38 @@ func (r *VersionCatalog) LoadCircuit(
 			ArrivalSec:   row.ArrivalSec,
 			DepartureSec: row.DepartureSec,
 			Revision:     row.Revision,
-			CanEdit:      !out.Active,
+			CanEdit:      !out.Active && row.LatestRevision == row.Revision,
+			NeedsRebase:  row.LatestRevision > row.Revision,
 		}
 
 		if row.Revision > 0 {
-			if row.BaseVersionID != versionID {
-				stop.NeedsRebase = true
-				stop.CanEdit = false
-			} else {
-				var desired overrides.Position
-
-				err := json.Unmarshal(
-					[]byte(row.DesiredValue),
-					&desired,
-				)
-
-				if err != nil {
-					return nil, err
-				}
-
-				if !desired.Valid() {
-					return nil, ErrInvalidCircuit
-				}
-
-				stop.Lat = desired.Lat
-				stop.Lng = desired.Lon
+			var desired struct {
+				Lat *float64 `json:"lat"`
+				Lon *float64 `json:"lon"`
 			}
+
+			if err := json.Unmarshal(
+				[]byte(row.DesiredValue),
+				&desired,
+			); err != nil {
+				return nil, err
+			}
+
+			if desired.Lat == nil || desired.Lon == nil {
+				return nil, ErrInvalidCircuit
+			}
+
+			corrected := overrides.Position{
+				Lat: *desired.Lat,
+				Lon: *desired.Lon,
+			}
+
+			if !corrected.Valid() {
+				return nil, ErrInvalidCircuit
+			}
+
+			stop.Lat = corrected.Lat
+			stop.Lng = corrected.Lon
 		}
 
 		out.Stops = append(out.Stops, stop)
