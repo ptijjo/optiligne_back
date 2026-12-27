@@ -181,6 +181,57 @@ func TestOperationalPreflight(t *testing.T) {
 		}
 	}
 
+	exec(`
+        ALTER TABLE trips
+        ADD COLUMN service_id text NOT NULL DEFAULT 'SERVICE1'
+    `)
+
+	exec(`
+        ALTER TABLE stop_times
+        ADD COLUMN arrival_sec integer NOT NULL DEFAULT 0,
+        ADD COLUMN departure_sec integer NOT NULL DEFAULT 0
+    `)
+
+	exec(`
+        ALTER TABLE stop_fracs
+        ADD COLUMN arrival_sec integer NOT NULL DEFAULT 0
+    `)
+
+	exec(`
+        CREATE TABLE calendars (
+            id text PRIMARY KEY,
+            feed_version_id text NOT NULL,
+            service_id text NOT NULL,
+            monday boolean NOT NULL,
+            tuesday boolean NOT NULL,
+            wednesday boolean NOT NULL,
+            thursday boolean NOT NULL,
+            friday boolean NOT NULL,
+            saturday boolean NOT NULL,
+            sunday boolean NOT NULL,
+            start_date text NOT NULL,
+            end_date text NOT NULL
+        )
+    `)
+
+	exec(`
+        CREATE TABLE calendar_dates (
+            id text PRIMARY KEY,
+            feed_version_id text NOT NULL,
+            service_id text NOT NULL,
+            date text NOT NULL,
+            exception_type integer NOT NULL
+        )
+    `)
+
+	exec(`
+        INSERT INTO calendars VALUES (
+            'calendar-1', 'source-1', 'SERVICE1',
+            true, true, true, true, true, true, true,
+            '20260101', '20261231'
+        )
+    `)
+
 	if err := models.MigrateFeedPublicationProvenance(tx); err != nil {
 		t.Fatal(err)
 	}
@@ -677,5 +728,196 @@ func TestOperationalPreflight(t *testing.T) {
 		if count != 4 {
 			t.Fatalf("expected 4 immutable revisions, got %d", count)
 		}
+	})
+
+	assertScheduleBlocker := func(
+		t *testing.T,
+		report *PreflightReport,
+		code string,
+	) {
+		t.Helper()
+
+		if report.ScheduleChecksPassed {
+			t.Fatal("schedule must be blocked")
+		}
+
+		for _, issue := range report.Blockers {
+			if issue.Code == code && issue.Count > 0 {
+				return
+			}
+		}
+
+		t.Fatalf("missing schedule blocker %q", code)
+	}
+
+	t.Run("valid_calendar", func(t *testing.T) {
+		report := inspect(t, "source-1")
+
+		if !report.ScheduleChecksPassed ||
+			report.Schedule.Services != 1 {
+			t.Fatalf("unexpected schedule: %+v", report.Schedule)
+		}
+	})
+
+	t.Run("missing_service_identifier", func(t *testing.T) {
+		exec("UPDATE trips SET service_id = '' WHERE id = 'trip-1'")
+
+		assertScheduleBlocker(
+			t, inspect(t, "source-1"), "trips_without_service",
+		)
+
+		exec("UPDATE trips SET service_id = 'SERVICE1' WHERE id = 'trip-1'")
+	})
+
+	t.Run("missing_service_definition", func(t *testing.T) {
+		exec("UPDATE trips SET service_id = 'UNKNOWN' WHERE id = 'trip-1'")
+
+		assertScheduleBlocker(
+			t, inspect(t, "source-1"), "missing_service_definitions",
+		)
+
+		exec("UPDATE trips SET service_id = 'SERVICE1' WHERE id = 'trip-1'")
+	})
+
+	t.Run("invalid_calendar_date", func(t *testing.T) {
+		exec("UPDATE calendars SET start_date = '20260230'")
+
+		assertScheduleBlocker(
+			t, inspect(t, "source-1"), "invalid_calendars",
+		)
+
+		exec("UPDATE calendars SET start_date = '20260101'")
+	})
+
+	t.Run("service_without_operating_days", func(t *testing.T) {
+		exec(`
+            UPDATE calendars
+            SET start_date = '20261228',
+                end_date = '20261228'
+        `)
+
+		exec(`
+            INSERT INTO calendar_dates VALUES (
+                'exception-1', 'source-1', 'SERVICE1',
+                '20261228', 2
+            )
+        `)
+
+		assertScheduleBlocker(
+			t, inspect(t, "source-1"), "services_without_operating_days",
+		)
+
+		exec("DELETE FROM calendar_dates WHERE id = 'exception-1'")
+
+		exec(`
+            UPDATE calendars
+            SET start_date = '20260101',
+                end_date = '20261231'
+        `)
+	})
+
+	t.Run("accept_exception_only_service", func(t *testing.T) {
+		exec("DELETE FROM calendars WHERE id = 'calendar-1'")
+
+		exec(`
+            INSERT INTO calendar_dates VALUES (
+                'exception-2', 'source-1', 'SERVICE1',
+                '20261228', 1
+            )
+        `)
+
+		report := inspect(t, "source-1")
+
+		if !report.ScheduleChecksPassed {
+			t.Fatalf("unexpected schedule: %+v", report.Schedule)
+		}
+
+		exec("DELETE FROM calendar_dates WHERE id = 'exception-2'")
+
+		exec(`
+            INSERT INTO calendars VALUES (
+                'calendar-1', 'source-1', 'SERVICE1',
+                true, true, true, true, true, true, true,
+                '20260101', '20261231'
+            )
+        `)
+	})
+
+	t.Run("reject_duplicate_exceptions", func(t *testing.T) {
+		exec(`
+            INSERT INTO calendar_dates VALUES
+                ('exception-3', 'source-1', 'SERVICE1', '20261228', 1),
+                ('exception-4', 'source-1', 'SERVICE1', '20261228', 2)
+        `)
+
+		assertScheduleBlocker(
+			t, inspect(t, "source-1"), "invalid_calendar_exceptions",
+		)
+
+		exec(`
+            DELETE FROM calendar_dates
+            WHERE id IN ('exception-3', 'exception-4')
+        `)
+	})
+
+	t.Run("valid_overnight_schedule", func(t *testing.T) {
+		exec(`
+            UPDATE stop_times
+            SET arrival_sec = 86000, departure_sec = 86100
+            WHERE id = 'time-1'
+        `)
+
+		exec(`
+            UPDATE stop_times
+            SET arrival_sec = 90000, departure_sec = 90100
+            WHERE id = 'time-2'
+        `)
+
+		exec("UPDATE stop_fracs SET arrival_sec = 86000 WHERE id = 'frac-1'")
+		exec("UPDATE stop_fracs SET arrival_sec = 90000 WHERE id = 'frac-2'")
+
+		report := inspect(t, "source-1")
+
+		if !report.ScheduleChecksPassed {
+			t.Fatalf("overnight trip rejected: %+v", report.Schedule)
+		}
+	})
+
+	t.Run("reject_departure_before_arrival", func(t *testing.T) {
+		exec("UPDATE stop_times SET departure_sec = 85000 WHERE id = 'time-1'")
+
+		assertScheduleBlocker(
+			t, inspect(t, "source-1"), "invalid_stop_times",
+		)
+
+		exec("UPDATE stop_times SET departure_sec = 86100 WHERE id = 'time-1'")
+	})
+
+	t.Run("reject_decreasing_trip_times", func(t *testing.T) {
+		exec(`
+            UPDATE stop_times
+            SET arrival_sec = 85000, departure_sec = 85100
+            WHERE id = 'time-2'
+        `)
+
+		assertScheduleBlocker(
+			t, inspect(t, "source-1"), "decreasing_trip_times",
+		)
+
+		exec(`
+            UPDATE stop_times
+            SET arrival_sec = 90000, departure_sec = 90100
+            WHERE id = 'time-2'
+        `)
+	})
+
+	t.Run("reject_projection_time_mismatch", func(t *testing.T) {
+		exec("UPDATE stop_fracs SET arrival_sec = 89000 WHERE id = 'frac-2'")
+
+		assertScheduleBlocker(
+			t, inspect(t, "source-1"), "projection_time_mismatches",
+		)
+
+		exec("UPDATE stop_fracs SET arrival_sec = 90000 WHERE id = 'frac-2'")
 	})
 }

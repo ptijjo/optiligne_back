@@ -40,6 +40,8 @@ type PreflightReport struct {
 	OperationalChecksPassed bool
 	Corrections             overrides.PublicationCorrectionReadiness
 	CorrectionChecksPassed  bool
+	Schedule                ScheduleStats
+	ScheduleChecksPassed    bool
 }
 
 func (r *Repository) Preflight(
@@ -87,6 +89,14 @@ func (r *Repository) Preflight(
 
 			report.Corrections = *corrections
 			report.CorrectionChecksPassed = corrections.Passed()
+
+			schedule, err := inspectSchedule(tx, networkID, versionID)
+			if err != nil {
+				return err
+			}
+
+			report.Schedule = *schedule
+			report.evaluateScheduleChecks()
 
 			report.addBlocker(
 				"corrections_need_reconciliation",
