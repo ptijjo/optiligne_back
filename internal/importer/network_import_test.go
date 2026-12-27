@@ -124,7 +124,7 @@ func TestImportNetwork_Versioning(t *testing.T) {
 	copyTree(t, fixture, dir)
 
 	// 1. Premier import.
-	first, err := ImportNetwork(ctx, tx, rge.ID, dir)
+	first, err := ImportNetworkByCode(ctx, tx, "rge", dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,6 +149,19 @@ func TestImportNetwork_Versioning(t *testing.T) {
 
 	if version.NetworkID == nil || *version.NetworkID != rge.ID {
 		t.Fatal("incorrect network association")
+	}
+
+	// L'importer historique doit être désactivé
+	// lorsqu'au moins un réseau possède une version.
+	_, err = Import(
+		ctx,
+		tx,
+		filepath.Join(t.TempDir(), "missing-gtfs"),
+		filepath.Join(t.TempDir(), "missing-perimeters"),
+	)
+
+	if err != nil {
+		t.Fatalf("legacy import should be disabled: %v", err)
 	}
 
 	// Vérifier que les données ont réellement été importées.

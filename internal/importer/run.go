@@ -60,6 +60,35 @@ type parsedSource struct {
 
 // Import parse le feed (plat ou multi-secteurs) et les affectations, persist en base.
 func Import(ctx context.Context, db *gorm.DB, gtfsDir, perimDir string) (int, error) {
+	var versionedCount int64
+
+	if err := db.WithContext(ctx).
+		Model(&models.FeedVersion{}).
+		Where("network_id IS NOT NULL").
+		Count(&versionedCount).Error; err != nil {
+		return 0, err
+	}
+
+	if versionedCount > 0 {
+		var activeRouteCount int64
+
+		err := db.WithContext(ctx).
+			Table("routes AS r").
+			Joins(`
+			JOIN feed_versions AS fv
+			ON fv.id = r.feed_version_id
+		`).
+			Where("fv.active = ?", true).
+			Count(&activeRouteCount).Error
+
+		if err != nil {
+			return 0, err
+		}
+
+		log.Print("legacy GTFS import disabled: network versioning enabled")
+
+		return int(activeRouteCount), nil
+	}
 	// 0. Feed déjà en Postgres, fichiers absents → démarrer l'API.
 	var active models.FeedVersion
 	activeErr := db.WithContext(ctx).Where("active = ?", true).First(&active).Error
