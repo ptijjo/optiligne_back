@@ -272,3 +272,42 @@ func (r *Repository) ListByNetwork(
 
 	return jobs, nil
 }
+
+func (r *Repository) Renew(
+	ctx context.Context,
+	jobID string,
+	leaseToken string,
+	lease time.Duration,
+) error {
+	seconds := int64(lease / time.Second)
+
+	if jobID == "" || leaseToken == "" || seconds < 1 {
+		return ErrInvalidJob
+	}
+
+	result := r.db.WithContext(ctx).
+		Model(&models.GTFSImportJob{}).
+		Where(
+			"id = ? AND status = ? AND lease_token = ? AND lease_until > NOW()",
+			jobID,
+			models.ImportRunning,
+			leaseToken,
+		).
+		Updates(map[string]interface{}{
+			"lease_until": gorm.Expr(
+				"NOW() + (? * INTERVAL '1 second')",
+				seconds,
+			),
+			"updated_at": gorm.Expr("NOW()"),
+		})
+
+	if result.Error != nil {
+		return result.Error
+	}
+
+	if result.RowsAffected != 1 {
+		return ErrTransitionRejected
+	}
+
+	return nil
+}

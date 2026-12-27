@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 
@@ -21,16 +22,17 @@ import (
 
 // App agrège les dépendances runtime.
 type App struct {
-	cfg        *config.Config
-	db         *gorm.DB
-	router     *gin.Engine
-	auth       *auth.Handler
-	catalog    *catalog.Handler
-	guidance   *guidance.Handler
-	admin      *admin.Handler
-	hub        *ws.Hub
-	networks   *networks.Handler
-	importJobs *importjobs.Handler
+	cfg          *config.Config
+	db           *gorm.DB
+	router       *gin.Engine
+	auth         *auth.Handler
+	catalog      *catalog.Handler
+	guidance     *guidance.Handler
+	admin        *admin.Handler
+	hub          *ws.Hub
+	networks     *networks.Handler
+	importJobs   *importjobs.Handler
+	importWorker *importjobs.Worker
 }
 
 // Run charge la config, monte l'appli et écoute HTTP.
@@ -45,7 +47,75 @@ func Run() error {
 		return err
 	}
 
-	return application.router.Run(":" + cfg.Port)
+	ctx, stop := signal.NotifyContext(
+		context.Background(),
+		os.Interrupt,
+		syscall.SIGTERM,
+	)
+
+	defer stop()
+
+	workerDone := make(chan struct{})
+
+	go func() {
+		defer close(workerDone)
+
+		if application.importWorker != nil {
+			application.importWorker.Run(ctx)
+		}
+	}()
+
+	server := &http.Server{
+		Addr:              ":" + cfg.Port,
+		Handler:           application.router,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	serverErrors := make(chan error, 1)
+
+	go func() {
+		log.Printf("HTTP server listening on %s", server.Addr)
+
+		serverErrors <- server.ListenAndServe()
+	}()
+
+	var runErr error
+
+	select {
+	case err := <-serverErrors:
+		if !errors.Is(err, http.ErrServerClosed) {
+			runErr = err
+		}
+
+	case <-ctx.Done():
+		log.Print("Shutdown requested")
+	}
+
+	stop()
+
+	shutdownCtx, cancel := context.WithTimeout(
+		context.Background(),
+		15*time.Second,
+	)
+
+	defer cancel()
+
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		_ = server.Close()
+		runErr = errors.Join(runErr, err)
+	}
+
+	select {
+	case <-workerDone:
+
+	case <-shutdownCtx.Done():
+		runErr = errors.Join(
+			runErr,
+			shutdownCtx.Err(),
+		)
+	}
+
+	return runErr
 }
 
 // New assemble la DB, les modules et le router.
@@ -104,6 +174,7 @@ func New(cfg *config.Config) (*App, error) {
 
 	// Initialisation du module d'import GTFS.
 	var importJobsHandler *importjobs.Handler
+	var importWorker *importjobs.Worker
 
 	if cfg.GTFSImportDir != "" {
 		storage, err := importjobs.NewArchiveStore(
@@ -116,20 +187,29 @@ func New(cfg *config.Config) (*App, error) {
 			)
 		}
 
+		repo := importjobs.NewRepository(db)
+
 		importJobsHandler = importjobs.NewHandler(
-			importjobs.NewRepository(db),
+			repo,
 			storage,
 			authSvc,
+		)
+
+		importWorker = importjobs.NewWorker(
+			repo,
+			importjobs.NewProcessor(db, storage),
 		)
 	}
 
 	application := &App{
-		cfg:      cfg,
-		db:       db,
-		auth:     auth.NewHandler(authSvc),
-		catalog:  catalog.NewHandler(catSvc),
-		guidance: guidance.NewHandler(guideSvc),
-		admin:    admin.NewHandler(adminSvc, authSvc),
+		cfg:          cfg,
+		db:           db,
+		auth:         auth.NewHandler(authSvc),
+		catalog:      catalog.NewHandler(catSvc),
+		guidance:     guidance.NewHandler(guideSvc),
+		admin:        admin.NewHandler(adminSvc, authSvc),
+		importJobs:   importJobsHandler,
+		importWorker: importWorker,
 
 		hub: ws.NewHub(
 			guideSvc,
