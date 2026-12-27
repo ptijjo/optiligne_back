@@ -44,6 +44,19 @@ type assignmentStore interface {
 		networkID, versionID, assignmentID, actor, reason string,
 		expectedRevision int64,
 	) (*models.NetworkRouteAssignment, error)
+
+	ListHistory(
+		ctx context.Context,
+		networkID string,
+		assignmentID string,
+		offset int,
+	) (*assignments.AssignmentHistoryPage, error)
+
+	ListOptions(
+		ctx context.Context,
+		networkID string,
+		offset int,
+	) (*assignments.AssignmentOptionsPage, error)
 }
 
 type assignmentHandler struct {
@@ -101,6 +114,16 @@ func registerAssignmentRoutes(
 	g.POST(
 		"/:networkId/versions/:versionId/assignments/:assignmentId/restore",
 		h.restore,
+	)
+
+	g.GET(
+		"/:networkId/assignments/:assignmentId/history",
+		h.history,
+	)
+
+	g.GET(
+		"/:networkId/assignment-options",
+		h.options,
 	)
 }
 

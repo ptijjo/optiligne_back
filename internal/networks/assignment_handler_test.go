@@ -371,6 +371,48 @@ func TestAssignmentRoutesRequireAuthentication(t *testing.T) {
 			}
 		})
 	}
+
+	protectedRoutes := []struct {
+		method string
+		path   string
+	}{
+		{
+			http.MethodGet,
+			"/admin/networks/network-rge/assignment-options",
+		},
+		{
+			http.MethodGet,
+			"/admin/networks/network-rge/assignments/a1/history",
+		},
+		{
+			http.MethodPost,
+			"/admin/networks/network-rge/assignments/a1/revoke",
+		},
+		{
+			http.MethodPost,
+			"/admin/networks/network-rge/versions/version-1/assignments/a1/restore",
+		},
+	}
+
+	for _, route := range protectedRoutes {
+		t.Run(route.method+"_"+route.path, func(t *testing.T) {
+			req := httptest.NewRequest(
+				route.method,
+				route.path,
+				nil,
+			)
+
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf(
+					"expected 401, got %d",
+					rec.Code,
+				)
+			}
+		})
+	}
 }
 
 func (s *stubAssignmentStore) Revoke(
@@ -406,4 +448,38 @@ func (s *stubAssignmentStore) Restore(
 	s.operation = "restore"
 
 	return s.out, s.err
+}
+
+func (s *stubAssignmentStore) ListHistory(
+	_ context.Context,
+	networkID string,
+	assignmentID string,
+	offset int,
+) (*assignments.AssignmentHistoryPage, error) {
+	s.calls++
+
+	s.networkID = networkID
+	s.assignmentID = assignmentID
+	s.offset = offset
+
+	return &assignments.AssignmentHistoryPage{
+		Items:  []assignments.AssignmentEvent{},
+		Offset: offset,
+	}, s.err
+}
+
+func (s *stubAssignmentStore) ListOptions(
+	_ context.Context,
+	networkID string,
+	offset int,
+) (*assignments.AssignmentOptionsPage, error) {
+	s.calls++
+
+	s.networkID = networkID
+	s.offset = offset
+
+	return &assignments.AssignmentOptionsPage{
+		Items:  []assignments.AssignmentOption{},
+		Offset: offset,
+	}, s.err
 }
