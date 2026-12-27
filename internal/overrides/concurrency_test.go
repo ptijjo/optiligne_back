@@ -308,4 +308,13 @@ func TestConcurrentStopPositionOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	t.Run("concurrent_reconciliation_application", func(t *testing.T) {
+		testConcurrentReconciliation(
+			t,
+			db,
+			searchPath,
+			network.ID,
+		)
+	})
 }
