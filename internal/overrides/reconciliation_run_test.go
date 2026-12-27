@@ -285,4 +285,17 @@ func testPersistReconciliation(
 			t.Fatal("partial items must be rolled back")
 		}
 	})
+
+	t.Run("validate_reconciliation", func(t *testing.T) {
+		testReconciliationValidation(
+			t,
+			tx,
+			repo,
+			networkID,
+			baseVersionID,
+			targetVersionID,
+			otherNetworkID,
+			run.ID,
+		)
+	})
 }

@@ -72,6 +72,18 @@ func (r *Repository) SaveStopPosition(
 
 	err = r.db.WithContext(ctx).Transaction(
 		func(tx *gorm.DB) error {
+			if err := LockNetworkForUpdate(
+				ctx,
+				tx,
+				networkID,
+			); err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrStopNotFound
+				}
+
+				return err
+			}
+
 			var latest models.ManualOverride
 
 			err := tx.

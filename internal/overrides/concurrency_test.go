@@ -209,6 +209,80 @@ func TestConcurrentStopPositionOverrides(t *testing.T) {
 		}
 	}
 
+	t.Run("network_lock_blocks_writer", func(t *testing.T) {
+		err := db.WithContext(ctx).Transaction(
+			func(holder *gorm.DB) error {
+				if err := holder.Exec(searchPath).Error; err != nil {
+					return err
+				}
+
+				if err := LockNetworkForUpdate(
+					ctx,
+					holder,
+					network.ID,
+				); err != nil {
+					return err
+				}
+
+				// Une deuxième connexion tente d'enregistrer
+				// une correction sur le réseau verrouillé.
+				writeErr := db.WithContext(ctx).Transaction(
+					func(writer *gorm.DB) error {
+						if err := writer.Exec(searchPath).Error; err != nil {
+							return err
+						}
+
+						if err := writer.Exec(`
+							SET LOCAL lock_timeout = '150ms'
+						`).Error; err != nil {
+							return err
+						}
+
+						_, err := NewRepository(writer).
+							SaveStopPosition(
+								ctx,
+								network.ID,
+								version.ID,
+								"rge:S1",
+								"admin-blocked",
+								2,
+								Position{
+									Lat: 49.4,
+									Lon: 6.4,
+								},
+							)
+
+						return err
+					},
+				)
+
+				if writeErr == nil {
+					return errors.New(
+						"writer must not bypass network lock",
+					)
+				}
+
+				var sqlError interface {
+					SQLState() string
+				}
+
+				if !errors.As(writeErr, &sqlError) ||
+					sqlError.SQLState() != "55P03" {
+					return fmt.Errorf(
+						"expected PostgreSQL lock timeout, got %v",
+						writeErr,
+					)
+				}
+
+				return nil
+			},
+		)
+
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	err = db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec(searchPath).Error; err != nil {
 			return err

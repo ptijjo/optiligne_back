@@ -275,6 +275,18 @@ func (r *VersionCatalog) SaveCircuitStopPosition(
 
 	err := r.db.WithContext(ctx).Transaction(
 		func(tx *gorm.DB) error {
+			if err := overrides.LockNetworkForUpdate(
+				ctx,
+				tx,
+				networkID,
+			); err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrVersionNotFound
+				}
+
+				return err
+			}
+
 			var version models.FeedVersion
 
 			err := tx.Clauses(clause.Locking{
