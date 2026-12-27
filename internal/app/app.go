@@ -222,6 +222,8 @@ func New(cfg *config.Config) (*App, error) {
 		networks: networks.NewHandler(
 			networks.NewRepository(db),
 			authSvc,
+		).WithVersionCatalog(
+			networks.NewVersionCatalog(db),
 		),
 
 		importJobs:   importJobsHandler,

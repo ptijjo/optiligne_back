@@ -21,8 +21,9 @@ type Reader interface {
 }
 
 type Handler struct {
-	repo    Reader
-	authSvc *auth.Service
+	repo           Reader
+	authSvc        *auth.Service
+	versionCatalog *VersionCatalog
 }
 
 func NewHandler(
@@ -41,6 +42,18 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 
 	g.GET("", h.list)
 	g.GET("/:networkId/versions", h.versions)
+
+	if h.versionCatalog != nil {
+		g.GET(
+			"/:networkId/versions/:versionId/routes",
+			h.listVersionRoutes,
+		)
+
+		g.GET(
+			"/:networkId/versions/:versionId/trips",
+			h.listVersionTrips,
+		)
+	}
 }
 
 func (h *Handler) list(c *gin.Context) {
