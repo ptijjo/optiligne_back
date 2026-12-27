@@ -42,12 +42,32 @@ type PreflightReport struct {
 	CorrectionChecksPassed  bool
 	Schedule                ScheduleStats
 	ScheduleChecksPassed    bool
+
+	DistancePolicy       DistancePolicy
+	Distance             DistanceStats
+	DistanceEvaluated    bool
+	DistanceChecksPassed bool
+	Warnings             []PreflightIssue
+	ReadyForPreparation  bool
 }
 
 func (r *Repository) Preflight(
 	ctx context.Context,
 	networkID, versionID string,
 ) (*PreflightReport, error) {
+	return r.PreflightWithPolicy(
+		ctx, networkID, versionID, DefaultDistancePolicy(),
+	)
+}
+
+func (r *Repository) PreflightWithPolicy(
+	ctx context.Context,
+	networkID, versionID string,
+	policy DistancePolicy,
+) (*PreflightReport, error) {
+	if !policy.valid() {
+		return nil, ErrInvalidDistancePolicy
+	}
 	if !validIdentifier(networkID, 32) ||
 		!validIdentifier(versionID, 32) {
 		return nil, ErrInvalidPreflight
@@ -97,6 +117,30 @@ func (r *Repository) Preflight(
 
 			report.Schedule = *schedule
 			report.evaluateScheduleChecks()
+
+			report.DistancePolicy = policy
+			report.Warnings = make([]PreflightIssue, 0)
+
+			if report.CorrectionChecksPassed {
+				distances, err := inspectDistances(
+					tx, networkID, versionID, policy,
+				)
+				if err != nil {
+					return err
+				}
+
+				report.Distance = *distances
+				report.DistanceEvaluated = true
+				report.evaluateDistanceChecks()
+			} else {
+				report.addBlocker("distance_checks_deferred", 1)
+			}
+
+			report.ReadyForPreparation =
+				report.OperationalChecksPassed &&
+					report.CorrectionChecksPassed &&
+					report.ScheduleChecksPassed &&
+					report.DistanceChecksPassed
 
 			report.addBlocker(
 				"corrections_need_reconciliation",

@@ -508,6 +508,180 @@ func TestOperationalPreflight(t *testing.T) {
 		t.Fatalf("missing correction blocker %q", code)
 	}
 
+	t.Run("valid_stop_distances", func(t *testing.T) {
+		report := inspect(t, "source-1")
+
+		if !report.DistanceEvaluated ||
+			!report.DistanceChecksPassed ||
+			!report.ReadyForPreparation ||
+			report.Distance.Checked != 2 ||
+			report.Distance.WarningCount != 0 ||
+			report.Distance.BlockingCount != 0 {
+			t.Fatalf("unexpected distances: %+v", report.Distance)
+		}
+	})
+
+	t.Run("distance_warning_and_blocker", func(t *testing.T) {
+		exec(`
+            UPDATE shapes SET geom = ST_GeomFromText(
+                'LINESTRING(6.7 49.0,6.8 49.0)', 4326
+            )
+            WHERE id = 'shape-1'
+        `)
+
+		exec("UPDATE stops SET lat = 49.0 WHERE id = 'stop-2'")
+		exec("UPDATE stops SET lat = 49.0009 WHERE id = 'stop-1'")
+
+		report := inspect(t, "source-1")
+
+		if !report.DistanceChecksPassed ||
+			report.Distance.WarningCount != 1 ||
+			report.Distance.BlockingCount != 0 ||
+			len(report.Warnings) != 1 {
+			t.Fatalf("unexpected warning: %+v", report)
+		}
+
+		exec("UPDATE stops SET lat = 49.002 WHERE id = 'stop-1'")
+
+		report = inspect(t, "source-1")
+
+		if report.DistanceChecksPassed ||
+			report.ReadyForPreparation ||
+			report.Distance.BlockingCount != 1 {
+			t.Fatalf("expected distance blocker: %+v", report)
+		}
+
+		exec("UPDATE stops SET lat = 49.0 WHERE id = 'stop-1'")
+		exec("UPDATE stops SET lat = 49.1 WHERE id = 'stop-2'")
+
+		exec(`
+            UPDATE shapes SET geom = ST_GeomFromText(
+                'LINESTRING(6.7 49.0,6.8 49.1)', 4326
+            )
+            WHERE id = 'shape-1'
+        `)
+	})
+
+	t.Run("corrected_position_used_for_distance", func(t *testing.T) {
+		if err := tx.SavePoint("corrected_distance").Error; err != nil {
+			t.Fatal(err)
+		}
+		defer tx.RollbackTo("corrected_distance")
+
+		exec(`
+            INSERT INTO manual_overrides (
+                id, network_id, entity_kind, entity_id,
+                field, revision, base_version_id,
+                base_value, desired_value, requested_by
+            )
+            VALUES (
+                'distance-correction', 'network-rge', 'stop', 'S1',
+                'position', 1, 'source-1',
+                '{"lat":49.0,"lon":6.7}',
+                '{"lat":49.02,"lon":6.7}',
+                'admin-1'
+            )
+        `)
+
+		report := inspect(t, "source-1")
+
+		if !report.CorrectionChecksPassed ||
+			report.DistanceChecksPassed ||
+			report.Distance.BlockingCount != 1 ||
+			report.Distance.CorrectedOccurrences != 1 {
+			t.Fatalf("corrected distance not evaluated: %+v", report)
+		}
+
+		var lat float64
+
+		if err := tx.Raw(`
+            SELECT lat FROM stops WHERE id = 'stop-1'
+        `).Scan(&lat).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		if lat != 49.0 {
+			t.Fatal("official coordinates modified")
+		}
+	})
+
+	t.Run("correction_can_resolve_distance_blocker", func(t *testing.T) {
+		if err := tx.SavePoint("corrected_nearby").Error; err != nil {
+			t.Fatal(err)
+		}
+		defer tx.RollbackTo("corrected_nearby")
+
+		exec("UPDATE stops SET lat = 49.02 WHERE id = 'stop-1'")
+
+		exec(`
+            INSERT INTO manual_overrides (
+                id, network_id, entity_kind, entity_id,
+                field, revision, base_version_id,
+                base_value, desired_value, requested_by
+            )
+            VALUES (
+                'distance-correction', 'network-rge', 'stop', 'S1',
+                'position', 1, 'source-1',
+                '{"lat":49.02,"lon":6.7}',
+                '{"lat":49.0,"lon":6.7}',
+                'admin-1'
+            )
+        `)
+
+		report := inspect(t, "source-1")
+
+		if !report.CorrectionChecksPassed ||
+			!report.DistanceChecksPassed ||
+			report.Distance.BlockingCount != 0 {
+			t.Fatalf("corrected position rejected: %+v", report)
+		}
+	})
+
+	t.Run("invalid_distance_policy", func(t *testing.T) {
+		_, err := repo.PreflightWithPolicy(
+			ctx, "network-rge", "source-1",
+			DistancePolicy{
+				WarningAboveM:  150,
+				BlockingAboveM: 50,
+			},
+		)
+
+		if !errors.Is(err, ErrInvalidDistancePolicy) {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("defer_distance_when_corrections_pending", func(t *testing.T) {
+		if err := tx.SavePoint("pending_distance").Error; err != nil {
+			t.Fatal(err)
+		}
+		defer tx.RollbackTo("pending_distance")
+
+		exec(`
+            INSERT INTO manual_overrides (
+                id, network_id, entity_kind, entity_id,
+                field, revision, base_version_id,
+                base_value, desired_value, requested_by
+            )
+            VALUES (
+                'pending-correction', 'network-rge', 'stop', 'S1',
+                'position', 1, 'source-2',
+                '{"lat":49.0,"lon":6.7}',
+                '{"lat":49.01,"lon":6.7}',
+                'admin-1'
+            )
+        `)
+
+		report := inspect(t, "source-1")
+
+		if report.CorrectionChecksPassed ||
+			report.DistanceEvaluated ||
+			report.DistanceChecksPassed ||
+			report.ReadyForPreparation {
+			t.Fatalf("distance evaluated prematurely: %+v", report)
+		}
+	})
+
 	t.Run("no_manual_corrections", func(t *testing.T) {
 		report := inspect(t, "source-1")
 
