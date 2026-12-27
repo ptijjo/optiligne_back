@@ -299,4 +299,15 @@ func TestStopPositionOverrides(t *testing.T) {
 			t.Fatalf("expected 2 revisions, got %d", count)
 		}
 	})
+
+	t.Run("reconciliation_preview", func(t *testing.T) {
+		testReconciliationPreview(
+			t,
+			tx,
+			repo,
+			network.ID,
+			version.ID,
+			otherNetwork.ID,
+		)
+	})
 }
