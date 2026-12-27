@@ -600,4 +600,128 @@ func TestRouteAssignments(t *testing.T) {
 			}
 		})
 	})
+
+	t.Run("paginate_assignments", func(t *testing.T) {
+		// Crée 101 lignes d'affectation fictives dans
+		// notre schéma PostgreSQL temporaire.
+		if err := tx.Exec(`
+			INSERT INTO network_route_assignments (
+				id,
+				network_id,
+				route_id,
+				operator_id,
+				depot_id,
+				created_by
+			)
+			SELECT
+				'page-' || lpad(i::text, 3, '0'),
+				?,
+				'casas:page-' || lpad(i::text, 3, '0'),
+				'operator-1',
+				'depot-1',
+				'admin-1'
+			FROM generate_series(1, 101) AS i
+		`, casas).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		if err := tx.Exec(`
+			INSERT INTO network_route_assignment_events (
+				network_id,
+				assignment_id,
+				revision,
+				action,
+				requested_by,
+				created_at
+			)
+			SELECT
+				network_id,
+				id,
+				1,
+				'created',
+				created_by,
+				created_at
+			FROM network_route_assignments
+			WHERE network_id = ?
+		`, casas).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		first, err := repo.ListForVersion(
+			ctx,
+			casas,
+			"version-casas",
+			0,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if len(first.Items) != 100 ||
+			!first.HasMore ||
+			first.Offset != 0 {
+			t.Fatal("invalid first page")
+		}
+
+		second, err := repo.ListForVersion(
+			ctx,
+			casas,
+			"version-casas",
+			100,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if len(second.Items) != 1 ||
+			second.HasMore ||
+			second.Offset != 100 {
+			t.Fatal("invalid second page")
+		}
+
+		seen := make(map[string]bool)
+
+		for _, page := range []*AssignmentPage{
+			first,
+			second,
+		} {
+			for _, item := range page.Items {
+				if seen[item.ID] {
+					t.Fatalf("duplicate assignment: %s", item.ID)
+				}
+
+				seen[item.ID] = true
+
+				if item.NetworkID != casas {
+					t.Fatal("unexpected network")
+				}
+
+				if item.RoutePresent {
+					t.Fatal("fixture route must be missing")
+				}
+			}
+		}
+
+		if len(seen) != 101 {
+			t.Fatalf("expected 101 assignments, got %d", len(seen))
+		}
+
+		if second.Items[0].RouteID != "casas:page-101" {
+			t.Fatal("unexpected pagination order")
+		}
+
+		empty, err := repo.ListForVersion(
+			ctx,
+			casas,
+			"version-casas",
+			200,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if len(empty.Items) != 0 || empty.HasMore {
+			t.Fatal("expected empty page")
+		}
+	})
 }
