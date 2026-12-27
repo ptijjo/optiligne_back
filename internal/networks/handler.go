@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"github.com/ptijjo/optiligne_back/internal/assignments"
 	"github.com/ptijjo/optiligne_back/internal/auth"
 	"github.com/ptijjo/optiligne_back/pkg/response"
 )
@@ -44,6 +45,12 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 	g.GET("/:networkId/versions", h.versions)
 
 	if h.versionCatalog != nil {
+
+		registerAssignmentRoutes(
+			g,
+			assignments.NewRepository(h.versionCatalog.db),
+		)
+
 		g.GET(
 			"/:networkId/versions/:versionId/routes",
 			h.listVersionRoutes,
