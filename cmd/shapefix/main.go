@@ -1,9 +1,10 @@
-// Patch les points shapes.txt les plus proches d'un arrêt GTFS (dev / corrections périmètre).
+// Outil hors ligne : prévisualise une correction et produit une nouvelle copie de shapes.txt.
 package main
 
 import (
 	"encoding/csv"
 	"flag"
+	"fmt"
 	"io"
 	"log"
 	"math"
@@ -15,13 +16,14 @@ import (
 
 func main() {
 	stopID := flag.String("stop", "", "stop_id GTFS")
-	lat := flag.Float64("lat", 0, "nouvelle latitude")
-	lon := flag.Float64("lon", 0, "nouvelle longitude")
-	dir := flag.String("dir", "GTFS", "dossier GTFS")
+	lat := flag.Float64("lat", math.NaN(), "nouvelle latitude")
+	lon := flag.Float64("lon", math.NaN(), "nouvelle longitude")
+	dir := flag.String("dir", "GTFS", "dossier GTFS source (lecture seule)")
+	output := flag.String("output", "", "nouveau fichier shapes.txt (sans remplacement)")
 	flag.Parse()
 
-	if *stopID == "" || *lat == 0 || *lon == 0 {
-		log.Fatal("usage: shapefix -stop 1034178 -lat 49.201344 -lon 6.928857 [-dir GTFS]")
+	if flag.NArg() != 0 || strings.TrimSpace(*stopID) == "" || !validCoords(*lat, *lon) {
+		log.Fatal("usage: shapefix -stop 1034178 -lat 49.201344 -lon 6.928857 [-dir GTFS] [-output nouveau-shapes.txt]")
 	}
 
 	shapeIDs, err := shapeIDsForStop(filepath.Join(*dir, "trips.txt"), filepath.Join(*dir, "stop_times.txt"), *stopID)
@@ -42,11 +44,18 @@ func main() {
 		log.Printf("  %s → seq %d (%.6f, %.6f) → (%.6f, %.6f)", id, pt.seq, pt.lat, pt.lon, *lat, *lon)
 	}
 
-	n, err := patchShapes(shapesPath, best, *lat, *lon)
+	if len(best) != len(shapeIDs) {
+		log.Fatal("tracés manquants : aucune sortie créée")
+	}
+	if *output == "" {
+		log.Print("DRY-RUN : aucun fichier modifié. Utiliser -output pour créer une copie.")
+		return
+	}
+	n, err := patchShapes(shapesPath, *output, best, *lat, *lon)
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("shapes.txt mis à jour (%d lignes modifiées)", n)
+	log.Printf("copie créée : %s (%d lignes modifiées). Source inchangée.", *output, n)
 }
 
 type patchPoint struct {
@@ -96,9 +105,12 @@ func findClosestPoints(path string, shapeIDs map[string]struct{}, lat, lon float
 		if _, ok := shapeIDs[id]; !ok {
 			return nil
 		}
-		ptLat, _ := strconv.ParseFloat(col(h, row, "shape_pt_lat"), 64)
-		ptLon, _ := strconv.ParseFloat(col(h, row, "shape_pt_lon"), 64)
-		seq, _ := strconv.Atoi(col(h, row, "shape_pt_sequence"))
+		ptLat, latErr := strconv.ParseFloat(col(h, row, "shape_pt_lat"), 64)
+		ptLon, lonErr := strconv.ParseFloat(col(h, row, "shape_pt_lon"), 64)
+		seq, seqErr := strconv.Atoi(col(h, row, "shape_pt_sequence"))
+		if latErr != nil || lonErr != nil || seqErr != nil || seq < 0 || !validCoords(ptLat, ptLon) {
+			return fmt.Errorf("coordonnées ou séquence invalides pour le shape %s", id)
+		}
 		d := distM(ptLat, ptLon, lat, lon)
 		if prev, ok := bestDist[id]; !ok || d < prev {
 			bestDist[id] = d
@@ -109,7 +121,7 @@ func findClosestPoints(path string, shapeIDs map[string]struct{}, lat, lon float
 	return best, err
 }
 
-func patchShapes(path string, best map[string]patchPoint, lat, lon float64) (int, error) {
+func patchShapes(path, output string, best map[string]patchPoint, lat, lon float64) (int, error) {
 	// shape_id → seq à remplacer
 	targetSeq := map[string]int{}
 	for id, pt := range best {
@@ -122,12 +134,19 @@ func patchShapes(path string, best map[string]patchPoint, lat, lon float64) (int
 	}
 	defer in.Close()
 
-	tmp, err := os.CreateTemp(filepath.Dir(path), "shapes-*.txt")
+	// O_EXCL interdit également les alias (lien symbolique ou lien dur
+	// existant) de la source. Il n'y a aucune écriture sur le fichier source.
+	tmp, err := os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return 0, err
 	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
+	success := false
+	defer func() {
+		_ = tmp.Close()
+		if !success {
+			_ = os.Remove(output)
+		}
+	}()
 
 	r := csv.NewReader(in)
 	r.LazyQuotes = true
@@ -144,8 +163,14 @@ func patchShapes(path string, best map[string]patchPoint, lat, lon float64) (int
 		return 0, err
 	}
 	idx := indexHeader(header)
+	for _, name := range []string{"shape_id", "shape_pt_lat", "shape_pt_lon", "shape_pt_sequence"} {
+		if _, ok := idx[name]; !ok {
+			return 0, fmt.Errorf("colonne manquante : %s", name)
+		}
+	}
 
 	changed := 0
+	seen := make(map[string]bool)
 	for {
 		row, err := r.Read()
 		if err == io.EOF {
@@ -156,8 +181,12 @@ func patchShapes(path string, best map[string]patchPoint, lat, lon float64) (int
 			return 0, err
 		}
 		id := rowAt(row, idx, "shape_id")
-		seq, _ := strconv.Atoi(rowAt(row, idx, "shape_pt_sequence"))
-		if want, ok := targetSeq[id]; ok && seq == want {
+		seq, seqErr := strconv.Atoi(rowAt(row, idx, "shape_pt_sequence"))
+		if want, ok := targetSeq[id]; ok && seqErr == nil && seq == want {
+			if seen[id] || idx["shape_pt_lat"] >= len(row) || idx["shape_pt_lon"] >= len(row) {
+				return 0, fmt.Errorf("point cible invalide ou dupliqué : %s", id)
+			}
+			seen[id] = true
 			setCol(row, idx, "shape_pt_lat", formatCoord(lat))
 			setCol(row, idx, "shape_pt_lon", formatCoord(lon))
 			changed++
@@ -175,13 +204,15 @@ func patchShapes(path string, best map[string]patchPoint, lat, lon float64) (int
 	if err := tmp.Close(); err != nil {
 		return 0, err
 	}
-	if err := in.Close(); err != nil {
-		return 0, err
+	if changed != len(targetSeq) {
+		return 0, fmt.Errorf("points cibles manquants : %d/%d", changed, len(targetSeq))
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return 0, err
-	}
+	success = true
 	return changed, nil
+}
+
+func validCoords(lat, lon float64) bool {
+	return lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180
 }
 
 func formatCoord(v float64) string {

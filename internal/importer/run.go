@@ -3,6 +3,7 @@ package importer
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -20,6 +21,11 @@ import (
 )
 
 const defaultOperatorCode = "transavold"
+
+var (
+	ErrAmbiguousLegacyFeed    = errors.New("ambiguous active legacy feed")
+	ErrInactiveLegacyChecksum = errors.New("legacy checksum belongs to an inactive feed")
+)
 
 // Run charge la config, connecte la DB et importe GTFS + périmètres.
 func Run() error {
@@ -60,6 +66,33 @@ type parsedSource struct {
 
 // Import parse le feed (plat ou multi-secteurs) et les affectations, persist en base.
 func Import(ctx context.Context, db *gorm.DB, gtfsDir, perimDir string) (int, error) {
+	var n int
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// In READ COMMITTED the versioned count below observes any network
+		// import that committed while we waited for the table lock.
+		var isolation string
+		if err := tx.Raw("SHOW transaction_isolation").Scan(&isolation).Error; err != nil {
+			return err
+		}
+		if isolation != "read committed" {
+			return fmt.Errorf("legacy import requires read committed isolation")
+		}
+		// Conflicts with INSERT/UPDATE/DELETE on feed_versions, including
+		// the first network import and the future publication cutover.
+		if err := tx.Exec("LOCK TABLE feed_versions IN SHARE ROW EXCLUSIVE MODE").Error; err != nil {
+			return err
+		}
+		var err error
+		n, err = importLegacyLocked(ctx, tx, gtfsDir, perimDir)
+		return err
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+func importLegacyLocked(ctx context.Context, db *gorm.DB, gtfsDir, perimDir string) (int, error) {
 	var versionedCount int64
 
 	if err := db.WithContext(ctx).
@@ -79,6 +112,7 @@ func Import(ctx context.Context, db *gorm.DB, gtfsDir, perimDir string) (int, er
 			ON fv.id = r.feed_version_id
 		`).
 			Where("fv.active = ?", true).
+			Where("(fv.network_id IS NULL OR (fv.kind = 'effective' AND fv.sealed_at IS NOT NULL))").
 			Count(&activeRouteCount).Error
 
 		if err != nil {
@@ -90,12 +124,23 @@ func Import(ctx context.Context, db *gorm.DB, gtfsDir, perimDir string) (int, er
 		return int(activeRouteCount), nil
 	}
 	// 0. Feed déjà en Postgres, fichiers absents → démarrer l'API.
-	var active models.FeedVersion
-	activeErr := db.WithContext(ctx).Where("active = ?", true).First(&active).Error
-	if activeErr != nil && !errors.Is(activeErr, gorm.ErrRecordNotFound) {
-		return 0, activeErr
+	var activeVersions []models.FeedVersion
+	// Serialize with the legacy admin editor before touching its data.
+	if err := db.WithContext(ctx).Raw(`
+		SELECT * FROM feed_versions
+		WHERE network_id IS NULL AND active = true
+		ORDER BY id LIMIT 2 FOR UPDATE
+	`).Scan(&activeVersions).Error; err != nil {
+		return 0, err
 	}
-	skip, err := shouldSkipMissingGTFS(gtfsDir, activeErr == nil)
+	if len(activeVersions) > 1 {
+		return 0, ErrAmbiguousLegacyFeed
+	}
+	var active models.FeedVersion
+	if len(activeVersions) == 1 {
+		active = activeVersions[0]
+	}
+	skip, err := shouldSkipMissingGTFS(gtfsDir, len(activeVersions) == 1)
 	if err != nil {
 		return 0, err
 	}
@@ -173,8 +218,11 @@ func Import(ctx context.Context, db *gorm.DB, gtfsDir, perimDir string) (int, er
 	checksum := hex.EncodeToString(sum[:])
 
 	var existing models.FeedVersion
-	err = db.WithContext(ctx).Where("checksum = ?", checksum).First(&existing).Error
+	err = db.WithContext(ctx).Where("network_id IS NULL AND checksum = ?", checksum).First(&existing).Error
 	if err == nil {
+		if !existing.Active || existing.ID != active.ID {
+			return 0, ErrInactiveLegacyChecksum
+		}
 		log.Printf("feed déjà importé, no-op (%s)", merged.Version)
 		if err := attachMissingAssignments(ctx, db, existing.ID, perim); err != nil {
 			return 0, err
@@ -190,7 +238,7 @@ func Import(ctx context.Context, db *gorm.DB, gtfsDir, perimDir string) (int, er
 
 	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// 4. Désactiver l'ancien feed, créer la nouvelle version.
-		if err := tx.Model(&models.FeedVersion{}).Where("active = ?", true).Update("active", false).Error; err != nil {
+		if err := tx.Model(&models.FeedVersion{}).Where("network_id IS NULL AND active = ?", true).Update("active", false).Error; err != nil {
 			return err
 		}
 		fv := models.FeedVersion{
