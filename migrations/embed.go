@@ -25,3 +25,6 @@ var FeedPublicationProvenanceSQL string
 
 //go:embed 0011_feed_publication_builds.sql
 var FeedPublicationBuildsSQL string
+
+//go:embed 0012_feed_publication_activations.sql
+var FeedPublicationActivationsSQL string
