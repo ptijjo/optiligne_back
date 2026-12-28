@@ -2,15 +2,19 @@ package networks
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/ptijjo/optiligne_back/internal/assignments"
 	"github.com/ptijjo/optiligne_back/internal/auth"
+	"github.com/ptijjo/optiligne_back/internal/networkaccess"
 	"github.com/ptijjo/optiligne_back/internal/publications"
 	"github.com/ptijjo/optiligne_back/pkg/response"
+	"gorm.io/gorm"
 )
 
 type Reader interface {
@@ -26,6 +30,7 @@ type Handler struct {
 	repo           Reader
 	authSvc        *auth.Service
 	versionCatalog *VersionCatalog
+	editorWrites   bool
 }
 
 func NewHandler(
@@ -42,18 +47,25 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 	g := r.Group("/admin/networks")
 	g.Use(auth.Bearer(h.authSvc))
 
-	g.GET("", h.list)
-	g.GET("/:networkId/versions", h.versions)
+	var db *gorm.DB
+	if h.versionCatalog != nil {
+		db = h.versionCatalog.db
+	} else if repo, ok := h.repo.(*Repository); ok && repo != nil {
+		db = repo.db
+	}
+	g.GET("", h.scopedList(db))
+	draftRoutes := g.Group("", networkaccess.Require(db))
+	draftRoutes.GET("/:networkId/versions", h.versions)
 
 	if h.versionCatalog != nil {
 
-		registerAssignmentRoutes(
-			g,
-			assignments.NewRepository(h.versionCatalog.db),
-		)
+		editorHandler := *h
+		editorHandler.editorWrites = true
+		registerAssignmentRoutes(draftRoutes, &authorizedAssignmentStore{
+			Repository: assignments.NewRepository(db), db: db,
+		})
 
 		// All production publication routes share the same fail-closed gate.
-		db := h.versionCatalog.db
 		publicationRoutes := g.Group("", requirePublicationPermission(db))
 		readStore := publications.NewRepository(db)
 		writeStore := &authorizedPublicationStore{Repository: readStore, db: db}
@@ -63,50 +75,82 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 		registerPublicationLifecycleRoutes(publicationRoutes, writeStore)
 		registerPublicationGrantRoutes(g, db)
 
-		g.GET(
+		draftRoutes.GET(
 			"/:networkId/versions/:versionId/routes",
-			h.listVersionRoutes,
+			editorHandler.listVersionRoutes,
 		)
 
-		g.GET(
+		draftRoutes.GET(
 			"/:networkId/versions/:versionId/trips",
-			h.listVersionTrips,
+			editorHandler.listVersionTrips,
 		)
 
-		g.GET(
+		draftRoutes.GET(
 			"/:networkId/versions/:versionId/circuit",
-			h.loadVersionCircuit,
+			editorHandler.loadVersionCircuit,
 		)
 
-		g.PATCH(
+		draftRoutes.PATCH(
 			"/:networkId/versions/:versionId/circuit/stops/position",
-			h.saveCircuitStopPosition,
+			editorHandler.saveCircuitStopPosition,
 		)
 
-		g.POST(
+		draftRoutes.POST(
 			"/:networkId/versions/:versionId/reconciliations",
-			h.createReconciliationRun,
+			editorHandler.createReconciliationRun,
 		)
 
-		g.GET(
+		draftRoutes.GET(
 			"/:networkId/versions/:versionId/reconciliations",
-			h.listReconciliationRuns,
+			editorHandler.listReconciliationRuns,
 		)
 
-		g.GET(
+		draftRoutes.GET(
 			"/:networkId/reconciliations/:runId",
-			h.getReconciliationRun,
+			editorHandler.getReconciliationRun,
 		)
 
-		g.POST(
+		draftRoutes.POST(
 			"/:networkId/reconciliations/:runId/items/:itemId/decisions",
-			h.recordReconciliationDecision,
+			editorHandler.recordReconciliationDecision,
 		)
 
-		g.POST(
+		draftRoutes.POST(
 			"/:networkId/reconciliations/:runId/apply",
-			h.applyReconciliationRun,
+			editorHandler.applyReconciliationRun,
 		)
+	}
+}
+
+// A scoped catalog is queried in SQL, before any network data is returned.
+// Account validation and the list share one consistent read snapshot.
+func (h *Handler) scopedList(db *gorm.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		actor, ok := networkaccess.Actor(c)
+		if !ok {
+			return
+		}
+		if db == nil {
+			networkaccess.WriteError(c, networkaccess.ErrUnavailable)
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+		defer cancel()
+		var out []NetworkSummary
+		err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := networkaccess.CheckAccount(ctx, tx, actor); err != nil {
+				return err
+			}
+			var err error
+			out, err = NewRepository(tx).listForActor(ctx, actor)
+			return err
+		}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+		if err != nil {
+			networkaccess.WriteError(c, err)
+			return
+		}
+		response.OK(c, out)
 	}
 }
 

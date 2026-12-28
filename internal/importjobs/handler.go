@@ -13,8 +13,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/ptijjo/optiligne_back/internal/auth"
 	"github.com/ptijjo/optiligne_back/internal/models"
+	"github.com/ptijjo/optiligne_back/internal/networkaccess"
 	"github.com/ptijjo/optiligne_back/pkg/response"
-
 	"gorm.io/gorm"
 )
 
@@ -66,9 +66,17 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 	g := r.Group("/admin/networks")
 	g.Use(auth.Bearer(h.authSvc))
 
-	g.POST("/:networkId/imports", h.upload)
-	g.GET("/:networkId/imports", h.list)
-	g.GET("/:networkId/imports/:jobId", h.get)
+	// Fail closed if a production repository was not supplied.
+	var db *gorm.DB
+	scoped := *h
+	if repo, ok := h.repo.(*Repository); ok && repo != nil {
+		db = repo.db
+		scoped.repo = &authorizedJobRepository{Repository: repo, db: db}
+	}
+	g.Use(networkaccess.Require(db))
+	g.POST("/:networkId/imports", scoped.upload)
+	g.GET("/:networkId/imports", scoped.list)
+	g.GET("/:networkId/imports/:jobId", scoped.get)
 }
 
 func (h *Handler) upload(c *gin.Context) {
@@ -179,7 +187,8 @@ func (h *Handler) upload(c *gin.Context) {
 		stored.Size,
 	)
 	if err != nil {
-		if errors.Is(err, ErrOpenJob) ||
+		if errors.Is(err, networkaccess.ErrForbidden) ||
+			errors.Is(err, ErrOpenJob) ||
 			errors.Is(err, ErrInvalidJob) {
 			h.removeArchive(stored.JobID)
 		}
@@ -263,6 +272,10 @@ func writeUploadError(c *gin.Context, err error) {
 
 func writeImportError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, networkaccess.ErrForbidden):
+		networkaccess.WriteForbidden(c)
+		return
+
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		response.Error(
 			c, http.StatusNotFound,

@@ -8,8 +8,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/ptijjo/optiligne_back/internal/auth"
+	"github.com/ptijjo/optiligne_back/internal/models"
+	"github.com/ptijjo/optiligne_back/internal/networkaccess"
 	"github.com/ptijjo/optiligne_back/internal/overrides"
 	"github.com/ptijjo/optiligne_back/pkg/response"
+	"gorm.io/gorm"
 )
 
 func (h *Handler) createReconciliationRun(c *gin.Context) {
@@ -35,14 +38,15 @@ func (h *Handler) createReconciliationRun(c *gin.Context) {
 		return
 	}
 
-	repo := overrides.NewRepository(h.versionCatalog.db)
-
-	run, err := repo.CreateReconciliationRun(
-		c.Request.Context(),
-		c.Param("networkId"),
-		c.Param("versionId"),
-		claims.Sub,
-	)
+	ctx := c.Request.Context()
+	run, err := editorMutation(h, ctx, claims.Sub, c.Param("networkId"), func(tx *gorm.DB) (*models.GTFSReconciliationRun, error) {
+		return overrides.NewRepository(tx).CreateReconciliationRun(
+			c.Request.Context(),
+			c.Param("networkId"),
+			c.Param("versionId"),
+			claims.Sub,
+		)
+	})
 
 	if err != nil {
 		writeReconciliationErr(c, err)
@@ -120,6 +124,10 @@ func (h *Handler) getReconciliationRun(c *gin.Context) {
 
 func writeReconciliationErr(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, networkaccess.ErrForbidden):
+		networkaccess.WriteForbidden(c)
+		return
+
 	case errors.Is(err, overrides.ErrInvalidReconciliation):
 		response.Error(
 			c,

@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
+	"github.com/ptijjo/optiligne_back/internal/networkaccess"
 	"github.com/ptijjo/optiligne_back/internal/overrides"
 	"github.com/ptijjo/optiligne_back/pkg/response"
 )
@@ -72,6 +73,10 @@ func (h *Handler) listVersionTrips(c *gin.Context) {
 
 func writeVersionCatalogErr(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, networkaccess.ErrForbidden):
+		networkaccess.WriteForbidden(c)
+		return
+
 	case errors.Is(err, ErrVersionNotFound):
 		response.Error(
 			c,

@@ -11,10 +11,10 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-
 	"github.com/ptijjo/optiligne_back/internal/assignments"
 	"github.com/ptijjo/optiligne_back/internal/auth"
 	"github.com/ptijjo/optiligne_back/internal/models"
+	"github.com/ptijjo/optiligne_back/internal/networkaccess"
 	"github.com/ptijjo/optiligne_back/pkg/response"
 )
 
@@ -315,6 +315,10 @@ func writeAssignmentError(
 	err error,
 ) {
 	switch {
+	case errors.Is(err, networkaccess.ErrForbidden):
+		networkaccess.WriteForbidden(c)
+		return
+
 	case errors.Is(err, assignments.ErrInvalidAssignment):
 		response.Error(
 			c, http.StatusBadRequest,

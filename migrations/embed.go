@@ -37,3 +37,6 @@ var PublicationAuthorizationSQL string
 
 //go:embed 0015_publication_grant_events.sql
 var PublicationGrantEventsSQL string
+
+//go:embed 0016_network_editor_authorization.sql
+var NetworkEditorAuthorizationSQL string

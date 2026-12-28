@@ -47,6 +47,44 @@ func (r *Repository) List(
 	return out, nil
 }
 
+func (r *Repository) listForActor(
+	ctx context.Context,
+	actor string,
+) ([]NetworkSummary, error) {
+	out := make([]NetworkSummary, 0)
+
+	err := r.db.WithContext(ctx).Raw(`
+		SELECT
+			n.id,
+			n.code,
+			n.name,
+			n.timezone,
+			n.enabled,
+			COUNT(f.id) AS version_count,
+			MAX(f.id) FILTER (
+				WHERE f.active = true
+			) AS active_version_id
+		FROM networks n
+		LEFT JOIN feed_versions f
+			ON f.network_id = n.id
+		WHERE EXISTS (
+			SELECT 1 FROM admin_users a WHERE a.id=? AND (
+				EXISTS (SELECT 1 FROM publication_superadmins s WHERE s.admin_user_id=a.id)
+				OR EXISTS (SELECT 1 FROM network_editor_grants e WHERE e.admin_user_id=a.id AND e.network_id=n.id)
+				OR EXISTS (SELECT 1 FROM network_publication_grants p WHERE p.admin_user_id=a.id AND p.network_id=n.id)
+			)
+		)
+		GROUP BY n.id
+		ORDER BY n.name, n.id
+	`, actor).Scan(&out).Error
+
+	if err != nil {
+		return nil, err
+	}
+
+	return out, nil
+}
+
 func (r *Repository) Versions(
 	ctx context.Context,
 	networkID string,

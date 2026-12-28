@@ -5,8 +5,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/ptijjo/optiligne_back/internal/auth"
+	"github.com/ptijjo/optiligne_back/internal/models"
+	"github.com/ptijjo/optiligne_back/internal/networkaccess"
 	"github.com/ptijjo/optiligne_back/internal/overrides"
 	"github.com/ptijjo/optiligne_back/pkg/response"
+	"gorm.io/gorm"
 )
 
 type circuitStopPositionRequest struct {
@@ -32,6 +35,12 @@ func (h *Handler) loadVersionCircuit(c *gin.Context) {
 		return
 	}
 
+	// Publisher-only callers may inspect, but cannot edit a draft stop.
+	if p, ok := networkaccess.RequestPermissions(c); ok && !p.CanEdit() {
+		for i := range out.Stops {
+			out.Stops[i].CanEdit = false
+		}
+	}
 	response.OK(c, out)
 }
 
@@ -61,20 +70,23 @@ func (h *Handler) saveCircuitStopPosition(c *gin.Context) {
 		return
 	}
 
-	out, err := h.versionCatalog.SaveCircuitStopPosition(
-		c.Request.Context(),
-		c.Param("networkId"),
-		c.Param("versionId"),
-		req.RouteID,
-		req.TripID,
-		req.StopID,
-		claims.Sub,
-		*req.ExpectedRevision,
-		overrides.Position{
-			Lat: *req.Lat,
-			Lon: *req.Lng,
-		},
-	)
+	ctx := c.Request.Context()
+	out, err := editorMutation(h, ctx, claims.Sub, c.Param("networkId"), func(tx *gorm.DB) (*models.ManualOverride, error) {
+		return NewVersionCatalog(tx).SaveCircuitStopPosition(
+			c.Request.Context(),
+			c.Param("networkId"),
+			c.Param("versionId"),
+			req.RouteID,
+			req.TripID,
+			req.StopID,
+			claims.Sub,
+			*req.ExpectedRevision,
+			overrides.Position{
+				Lat: *req.Lat,
+				Lon: *req.Lng,
+			},
+		)
+	})
 
 	if err != nil {
 		writeVersionCatalogErr(c, err)

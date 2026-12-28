@@ -9,8 +9,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/ptijjo/optiligne_back/internal/auth"
+	"github.com/ptijjo/optiligne_back/internal/models"
 	"github.com/ptijjo/optiligne_back/internal/overrides"
 	"github.com/ptijjo/optiligne_back/pkg/response"
+	"gorm.io/gorm"
 )
 
 const (
@@ -164,18 +166,19 @@ func (h *Handler) recordReconciliationDecision(
 		}
 	}
 
-	repo := overrides.NewRepository(h.versionCatalog.db)
-
-	decision, err := repo.RecordReconciliationDecision(
-		c.Request.Context(),
-		c.Param("networkId"),
-		c.Param("runId"),
-		c.Param("itemId"),
-		author,
-		*req.ExpectedRevision,
-		req.Action,
-		custom,
-	)
+	ctx := c.Request.Context()
+	decision, err := editorMutation(h, ctx, author, c.Param("networkId"), func(tx *gorm.DB) (*models.GTFSReconciliationDecision, error) {
+		return overrides.NewRepository(tx).RecordReconciliationDecision(
+			c.Request.Context(),
+			c.Param("networkId"),
+			c.Param("runId"),
+			c.Param("itemId"),
+			author,
+			*req.ExpectedRevision,
+			req.Action,
+			custom,
+		)
+	})
 	if err != nil {
 		writeReconciliationErr(c, err)
 		return
@@ -255,15 +258,16 @@ func (h *Handler) applyReconciliationRun(
 		expected[decision.ItemID] = decision.Revision
 	}
 
-	repo := overrides.NewRepository(h.versionCatalog.db)
-
-	application, err := repo.ApplyReconciliationRun(
-		c.Request.Context(),
-		c.Param("networkId"),
-		c.Param("runId"),
-		author,
-		expected,
-	)
+	ctx := c.Request.Context()
+	application, err := editorMutation(h, ctx, author, c.Param("networkId"), func(tx *gorm.DB) (*models.GTFSReconciliationApplication, error) {
+		return overrides.NewRepository(tx).ApplyReconciliationRun(
+			c.Request.Context(),
+			c.Param("networkId"),
+			c.Param("runId"),
+			author,
+			expected,
+		)
+	})
 	if err != nil {
 		writeReconciliationErr(c, err)
 		return
