@@ -9,10 +9,11 @@ import (
 	"github.com/ptijjo/optiligne_back/internal/admin/dto"
 	"github.com/ptijjo/optiligne_back/internal/auth"
 	"github.com/ptijjo/optiligne_back/internal/catalog"
+	"github.com/ptijjo/optiligne_back/internal/networkaccess"
 	"github.com/ptijjo/optiligne_back/pkg/response"
 )
 
-// Handler expose l'éditeur (JWT obligatoire).
+// Handler expose l'éditeur legacy (JWT et habilitation globale obligatoires).
 type Handler struct {
 	svc     *Service
 	authSvc *auth.Service
@@ -24,7 +25,7 @@ func NewHandler(svc *Service, authSvc *auth.Service) *Handler {
 
 func (h *Handler) RegisterRoutes(r *gin.Engine) {
 	g := r.Group("/admin")
-	g.Use(auth.Bearer(h.authSvc))
+	g.Use(auth.Bearer(h.authSvc), h.requireLegacySuperadmin)
 	g.GET("/stops", h.searchStops)
 	g.POST("/routes", h.create)
 	g.GET("/routes/:routeId", h.draft)
@@ -182,6 +183,8 @@ func requestScope(c *gin.Context) (string, string) {
 
 func writeAdminErr(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, networkaccess.ErrForbidden):
+		response.Error(c, http.StatusForbidden, "legacy_forbidden", "Vous n’êtes pas autorisé à accéder à l’administration legacy.")
 	case errors.Is(err, catalog.ErrScopeRequired):
 		response.Error(c, http.StatusBadRequest, "scope_required", "Transporteur et dépôt obligatoires.")
 	case errors.Is(err, catalog.ErrRouteNotFound), errors.Is(err, catalog.ErrTripNotFound):

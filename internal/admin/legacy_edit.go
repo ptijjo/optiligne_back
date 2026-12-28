@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 
+	"github.com/ptijjo/optiligne_back/internal/networkaccess"
 	"gorm.io/gorm"
 )
 
@@ -69,6 +70,14 @@ func (r *Repository) withLegacyTransaction(ctx context.Context, edit func(*Repos
 	// synchronous GTFS file I/O is still running. SQL calls retain ctx;
 	// cancellation rolls back after the callback returns.
 	return r.db.WithContext(context.WithoutCancel(ctx)).Transaction(func(tx *gorm.DB) error {
+		// All registered HTTP routes carry the verified actor. Recheck and
+		// lock its live account and global grant before the legacy feed lock.
+		// Internal non-HTTP repository callers retain the existing contract.
+		if actor, ok := ctx.Value(legacyActorKey{}).(string); ok {
+			if err := networkaccess.LockSuperadmin(tx.WithContext(ctx), actor); err != nil {
+				return err
+			}
+		}
 		feedID, err := findActiveLegacyID(tx.WithContext(ctx), true)
 		if err != nil {
 			return err

@@ -134,8 +134,9 @@ func TestHandler_Draft_OK(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	store := newAuthMem()
 	hash, _ := bcrypt.GenerateFromPassword([]byte("motdepasse1"), bcrypt.MinCost)
+	adminID := id.New()
 	_ = store.CreateUser(context.Background(), &models.AdminUser{
-		ID: id.New(), Email: "e@optiligne.test", PasswordHash: string(hash),
+		ID: adminID, Email: "e@optiligne.test", PasswordHash: string(hash),
 		OperatorCode: "transavold", DepotCode: "fluo57",
 	})
 	authSvc := newTestAuthService(t, store)
@@ -143,7 +144,7 @@ func TestHandler_Draft_OK(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := admin.NewHandler(admin.NewService(&fakeStore{draft: sampleDraft()}, fakeRouter{}, nil, nil, ""), authSvc)
+	h := admin.NewHandler(admin.NewService(&fakeStore{draft: sampleDraft(), legacySuperadmin: adminID}, fakeRouter{}, nil, nil, ""), authSvc)
 	r := gin.New()
 	h.RegisterRoutes(r)
 	w := httptest.NewRecorder()
@@ -168,8 +169,9 @@ func TestHandler_Draft_TripQuery(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	store := newAuthMem()
 	hash, _ := bcrypt.GenerateFromPassword([]byte("motdepasse1"), bcrypt.MinCost)
+	adminID := id.New()
 	_ = store.CreateUser(context.Background(), &models.AdminUser{
-		ID: id.New(), Email: "e@optiligne.test", PasswordHash: string(hash),
+		ID: adminID, Email: "e@optiligne.test", PasswordHash: string(hash),
 		OperatorCode: "transavold", DepotCode: "fluo57",
 	})
 	authSvc := newTestAuthService(t, store)
@@ -177,7 +179,7 @@ func TestHandler_Draft_TripQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	drafts := &fakeStore{draft: sampleDraft()}
+	drafts := &fakeStore{draft: sampleDraft(), legacySuperadmin: adminID}
 	h := admin.NewHandler(admin.NewService(drafts, fakeRouter{}, nil, nil, ""), authSvc)
 	r := gin.New()
 	h.RegisterRoutes(r)
@@ -197,13 +199,14 @@ func TestHandler_Save_JSONInvalide(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	store := newAuthMem()
 	hash, _ := bcrypt.GenerateFromPassword([]byte("motdepasse1"), bcrypt.MinCost)
+	adminID := id.New()
 	_ = store.CreateUser(context.Background(), &models.AdminUser{
-		ID: id.New(), Email: "e@optiligne.test", PasswordHash: string(hash),
+		ID: adminID, Email: "e@optiligne.test", PasswordHash: string(hash),
 		OperatorCode: "transavold", DepotCode: "fluo57",
 	})
 	authSvc := newTestAuthService(t, store)
 	pair, _ := authSvc.Login(context.Background(), "e@optiligne.test", "motdepasse1")
-	h := admin.NewHandler(admin.NewService(&fakeStore{draft: sampleDraft()}, fakeRouter{}, nil, nil, ""), authSvc)
+	h := admin.NewHandler(admin.NewService(&fakeStore{draft: sampleDraft(), legacySuperadmin: adminID}, fakeRouter{}, nil, nil, ""), authSvc)
 	r := gin.New()
 	h.RegisterRoutes(r)
 	w := httptest.NewRecorder()

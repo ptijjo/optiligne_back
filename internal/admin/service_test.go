@@ -11,22 +11,31 @@ import (
 	"github.com/ptijjo/optiligne_back/internal/catalog"
 	"github.com/ptijjo/optiligne_back/internal/gtfs"
 	guidancedto "github.com/ptijjo/optiligne_back/internal/guidance/dto"
+	"github.com/ptijjo/optiligne_back/internal/networkaccess"
 )
 
 type fakeStore struct {
-	draft           *dto.Draft
-	err             error
-	lastTripID      string
-	routeShapes     []string
-	siblingTrips    []string
-	updatedShapes   []string
-	upserted        []dto.EditorStop
-	replacedTimes   map[string][]dto.TimedStop
-	searchHits      []dto.StopHit
-	existingStopIDs map[string]bool
-	lastRouteType   int
-	scope           *admin.ScopeInfo
-	created         *admin.CreateRouteInput
+	legacySuperadmin string
+	draft            *dto.Draft
+	err              error
+	lastTripID       string
+	routeShapes      []string
+	siblingTrips     []string
+	updatedShapes    []string
+	upserted         []dto.EditorStop
+	replacedTimes    map[string][]dto.TimedStop
+	searchHits       []dto.StopHit
+	existingStopIDs  map[string]bool
+	lastRouteType    int
+	scope            *admin.ScopeInfo
+	created          *admin.CreateRouteInput
+}
+
+func (f *fakeStore) CheckLegacySuperadmin(_ context.Context, actor string) error {
+	if actor == "" || actor != f.legacySuperadmin {
+		return networkaccess.ErrForbidden
+	}
+	return nil
 }
 
 func (f *fakeStore) WithLegacyEdit(_ context.Context, edit func(admin.Store) error) error {

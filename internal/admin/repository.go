@@ -26,6 +26,8 @@ type draftRow struct {
 
 // Store lit / écrit le brouillon éditeur.
 type Store interface {
+	// CheckLegacySuperadmin verifies the live account and explicit global grant.
+	CheckLegacySuperadmin(ctx context.Context, actor string) error
 	// WithLegacyEdit verrouille le feed legacy pendant toute la modification.
 	WithLegacyEdit(ctx context.Context, edit func(Store) error) error
 	LoadDraft(ctx context.Context, operatorCode, depotCode, routeID, tripID string) (*dto.Draft, error)
