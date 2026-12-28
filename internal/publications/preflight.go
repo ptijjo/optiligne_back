@@ -18,19 +18,19 @@ type PreflightIssue struct {
 }
 
 type PreflightStats struct {
-	TotalRoutes                int64
-	Assignments                int64
-	AssignedRoutes             int64
-	AssignedTrips              int64
-	MissingAssignedRoutes      int64
-	AssignedRoutesWithoutTrips int64
-	InvalidTripShapes          int64
-	TripsWithInsufficientStops int64
-	MissingStops               int64
-	InvalidStopPositions       int64
-	InvalidStopProjections     int64
-	ExtraStopProjections       int64
-	DecreasingStopProjections  int64
+	TotalRoutes                int64 `json:"totalRoutes"`
+	Assignments                int64 `json:"assignments"`
+	AssignedRoutes             int64 `json:"assignedRoutes"`
+	AssignedTrips              int64 `json:"assignedTrips"`
+	MissingAssignedRoutes      int64 `json:"missingAssignedRoutes"`
+	AssignedRoutesWithoutTrips int64 `json:"assignedRoutesWithoutTrips"`
+	InvalidTripShapes          int64 `json:"invalidTripShapes"`
+	TripsWithInsufficientStops int64 `json:"tripsWithInsufficientStops"`
+	MissingStops               int64 `json:"missingStops"`
+	InvalidStopPositions       int64 `json:"invalidStopPositions"`
+	InvalidStopProjections     int64 `json:"invalidStopProjections"`
+	ExtraStopProjections       int64 `json:"extraStopProjections"`
+	DecreasingStopProjections  int64 `json:"decreasingStopProjections"`
 }
 
 type PreflightReport struct {

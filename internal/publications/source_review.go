@@ -20,15 +20,15 @@ type SourceReviewInput struct {
 }
 
 type SourceView struct {
-	NetworkID    string
-	VersionID    string
-	Checksum     string
-	Kind         models.FeedVersionKind
-	Active       bool
-	ReviewStatus models.FeedSourceReviewStatus
-	ReviewedBy   *string
-	ReviewReason *string
-	ReviewedAt   *time.Time
+	NetworkID    string                        `json:"networkId"`
+	VersionID    string                        `json:"versionId"`
+	Checksum     string                        `json:"checksum"`
+	Kind         models.FeedVersionKind        `json:"kind"`
+	Active       bool                          `json:"active"`
+	ReviewStatus models.FeedSourceReviewStatus `json:"reviewStatus"`
+	ReviewedBy   *string                       `json:"reviewedBy"`
+	ReviewReason *string                       `json:"reviewReason"`
+	ReviewedAt   *time.Time                    `json:"reviewedAt"`
 }
 
 func (in SourceReviewInput) valid() bool {
