@@ -41,10 +41,16 @@ func inspectDistances(
 	networkID, versionID string,
 	policy DistancePolicy,
 ) (*DistanceStats, error) {
+	return inspectDistancesWithSQL(tx, networkID, versionID, policy, stopDistanceSQL)
+}
+
+func inspectDistancesWithSQL(
+	tx *gorm.DB, networkID, versionID string, policy DistancePolicy, query string,
+) (*DistanceStats, error) {
 	var stats DistanceStats
 
 	err := tx.Raw(
-		stopDistanceSQL,
+		query,
 		networkID,
 		versionID,
 		policy.WarningAboveM,
@@ -82,7 +88,10 @@ func (r *PreflightReport) evaluateDistanceChecks() {
 			d.BlockingCount == 0
 }
 
-const stopDistanceSQL = scheduleScopeSQL + `,
+const stopDistanceSQL = scheduleScopeSQL + latestPositionsSQL + stopPairsSQL + draftPositionsSQL + distanceMeasurementsSQL
+const frozenStopDistanceSQL = frozenScheduleScopeSQL + stopPairsSQL + frozenPositionsSQL + distanceMeasurementsSQL
+
+const latestPositionsSQL = `,
 latest_positions AS (
     SELECT DISTINCT ON (o.entity_id)
         o.id,
@@ -94,7 +103,10 @@ latest_positions AS (
     WHERE o.entity_kind = 'stop'
       AND o.field = 'position'
     ORDER BY o.entity_id, o.revision DESC
-),
+)
+`
+
+const stopPairsSQL = `,
 stop_pairs AS (
     SELECT
         t.feed_version_id,
@@ -109,7 +121,10 @@ stop_pairs AS (
         t.feed_version_id,
         t.shape_id,
         st.stop_id
-),
+)
+`
+
+const draftPositionsSQL = `,
 positions AS (
     SELECT
         sp.occurrences,
@@ -134,7 +149,21 @@ positions AS (
     LEFT JOIN latest_positions o
       ON o.entity_id = sp.stop_id
      AND o.base_version_id = sp.feed_version_id
-),
+)
+`
+
+// A rollback uses only materialized stop coordinates; no current override is read.
+const frozenPositionsSQL = `,
+positions AS (
+    SELECT sp.occurrences, sh.geom, s.id IS NOT NULL AS stop_exists,
+           false AS correction_used, s.lat, s.lon
+    FROM stop_pairs sp
+    LEFT JOIN stops s ON s.feed_version_id=sp.feed_version_id AND s.stop_id=sp.stop_id
+    LEFT JOIN shapes sh ON sh.feed_version_id=sp.feed_version_id AND sh.shape_id=sp.shape_id
+)
+`
+
+const distanceMeasurementsSQL = `,
 measurements AS MATERIALIZED (
     SELECT
         occurrences,

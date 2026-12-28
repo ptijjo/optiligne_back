@@ -220,18 +220,36 @@ func (r *PreflightReport) evaluateOperationalChecks() {
 	r.OperationalChecksPassed = len(r.Blockers) == 0
 }
 
-const operationalPreflightSQL = `
+// Use identical checks for a draft and a sealed historical version, but
+// select their assignments from different, explicitly scoped tables.
+const publicationTargetSQL = `
 WITH target AS (
-    SELECT
-        CAST(? AS text) AS network_id,
-        CAST(? AS text) AS version_id
-),
+    SELECT CAST(? AS text) AS network_id, CAST(? AS text) AS version_id
+)
+`
+
+const liveAssignmentScopeSQL = `,
 active_assignments AS (
     SELECT a.route_id
     FROM network_route_assignments a
     JOIN target p ON p.network_id = a.network_id
     WHERE a.revoked_at IS NULL
-),
+)
+`
+
+const frozenAssignmentScopeSQL = `,
+active_assignments AS (
+    SELECT a.route_id
+    FROM route_assignments a
+    JOIN target p ON p.version_id = a.feed_version_id
+    JOIN feed_versions f ON f.id = p.version_id AND f.network_id = p.network_id
+)
+`
+
+const operationalPreflightSQL = publicationTargetSQL + liveAssignmentScopeSQL + operationalChecksSQL
+const frozenOperationalSQL = publicationTargetSQL + frozenAssignmentScopeSQL + operationalChecksSQL
+
+const operationalChecksSQL = `,
 assigned_routes AS (
     SELECT DISTINCT route_id
     FROM active_assignments

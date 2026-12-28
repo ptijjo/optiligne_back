@@ -120,7 +120,7 @@ func setupPublicationBuildFixture(t *testing.T, tx *gorm.DB, forActivation ...bo
 		exec(t, statement)
 	}
 	if activation {
-		exec(t, "ALTER TABLE networks ADD COLUMN enabled boolean NOT NULL DEFAULT true")
+		exec(t, "ALTER TABLE networks ADD COLUMN enabled boolean NOT NULL DEFAULT true, ADD COLUMN timezone varchar(64) NOT NULL DEFAULT 'Europe/Paris'")
 		exec(t, "CREATE UNIQUE INDEX ux_activation_active ON feed_versions(network_id) WHERE network_id IS NOT NULL AND active")
 		exec(t, `INSERT INTO routes(id,feed_version_id,route_id,short_name,long_name,route_type)
 			VALUES ('legacy-route','legacy','1001','L1','Assigned line',3)`)

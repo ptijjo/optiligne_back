@@ -84,10 +84,16 @@ func inspectSchedule(
 	tx *gorm.DB,
 	networkID, versionID string,
 ) (*ScheduleStats, error) {
+	return inspectScheduleWithScope(tx, networkID, versionID, scheduleScopeSQL)
+}
+
+func inspectScheduleWithScope(
+	tx *gorm.DB, networkID, versionID, scope string,
+) (*ScheduleStats, error) {
 	var stats ScheduleStats
 
 	if err := tx.Raw(
-		scheduleTimesSQL,
+		scope+scheduleTimesChecksSQL,
 		networkID,
 		versionID,
 	).Scan(&stats).Error; err != nil {
@@ -97,7 +103,7 @@ func inspectSchedule(
 	var calendars []scheduleCalendar
 
 	if err := tx.Raw(
-		scheduleCalendarsSQL,
+		scope+scheduleCalendarsChecksSQL,
 		networkID,
 		versionID,
 	).Scan(&calendars).Error; err != nil {
@@ -107,7 +113,7 @@ func inspectSchedule(
 	var exceptions []scheduleException
 
 	if err := tx.Raw(
-		scheduleExceptionsSQL,
+		scope+scheduleExceptionsChecksSQL,
 		networkID,
 		versionID,
 	).Scan(&exceptions).Error; err != nil {
@@ -204,12 +210,10 @@ func (r *PreflightReport) evaluateScheduleChecks() {
 			s.ProjectionTimeMismatches == 0
 }
 
-const scheduleScopeSQL = `
-WITH target AS (
-    SELECT
-        CAST(? AS text) AS network_id,
-        CAST(? AS text) AS version_id
-),
+const scheduleScopeSQL = publicationTargetSQL + liveAssignmentScopeSQL + scheduleEligibleSQL
+const frozenScheduleScopeSQL = publicationTargetSQL + frozenAssignmentScopeSQL + scheduleEligibleSQL
+
+const scheduleEligibleSQL = `,
 eligible_trips AS (
     SELECT t.*
     FROM trips t
@@ -217,12 +221,8 @@ eligible_trips AS (
     WHERE EXISTS (
         SELECT 1
         FROM routes r
-        JOIN network_route_assignments a
-          ON a.route_id = r.route_id
-         AND a.network_id = p.network_id
-         AND a.revoked_at IS NULL
-        WHERE r.feed_version_id = t.feed_version_id
-          AND r.route_id = t.route_id
+        JOIN active_assignments a ON a.route_id = r.route_id
+        WHERE r.feed_version_id = t.feed_version_id AND r.route_id = t.route_id
     )
 ),
 services AS (
@@ -232,7 +232,7 @@ services AS (
 )
 `
 
-const scheduleTimesSQL = scheduleScopeSQL + `,
+const scheduleTimesChecksSQL = `,
 ordered_times AS (
     SELECT
         st.stop_sequence,
@@ -281,7 +281,7 @@ SELECT
     ) AS projection_time_mismatches
 `
 
-const scheduleCalendarsSQL = scheduleScopeSQL + `
+const scheduleCalendarsChecksSQL = `
 SELECT
     s.service_id,
     COALESCE(c.id, '') AS calendar_id,
@@ -301,7 +301,7 @@ LEFT JOIN calendars c
  AND c.service_id = s.service_id
 `
 
-const scheduleExceptionsSQL = scheduleScopeSQL + `
+const scheduleExceptionsChecksSQL = `
 SELECT d.service_id, d.date, d.exception_type
 FROM calendar_dates d
 JOIN target p ON p.version_id = d.feed_version_id
