@@ -95,6 +95,9 @@ func (r *Repository) rollbackPublicationAt(ctx context.Context, in RollbackInput
 			latest.EffectiveVersionID != in.ExpectedCurrentVersionID {
 			return ErrActivationConflict
 		}
+		if latest.Action == "legacy_restored" {
+			return ErrActivationRejected
+		}
 		var build models.NetworkPublicationBuild
 		found = tx.Raw(`SELECT * FROM network_publication_builds
 			WHERE network_id=? AND effective_version_id=?`, in.NetworkID, in.EffectiveVersionID).Scan(&build)
@@ -236,12 +239,16 @@ func validateFrozenRollback(tx *gorm.DB, build *models.NetworkPublicationBuild, 
 // Require at least one remaining service day per assigned route. Expired
 // individual service IDs are normal; a wholly expired route is not.
 func validateRemainingOperatingDays(tx *gorm.DB, networkID, versionID string, day time.Time) error {
+	return validateRemainingOperatingDaysWithScope(tx, networkID, versionID, day, frozenScheduleScopeSQL)
+}
+
+func validateRemainingOperatingDaysWithScope(tx *gorm.DB, networkID, versionID string, day time.Time, scope string) error {
 	var calendars []scheduleCalendar
-	if err := tx.Raw(frozenScheduleScopeSQL+scheduleCalendarsChecksSQL, networkID, versionID).Scan(&calendars).Error; err != nil {
+	if err := tx.Raw(scope+scheduleCalendarsChecksSQL, networkID, versionID).Scan(&calendars).Error; err != nil {
 		return err
 	}
 	var exceptions []scheduleException
-	if err := tx.Raw(frozenScheduleScopeSQL+scheduleExceptionsChecksSQL, networkID, versionID).Scan(&exceptions).Error; err != nil {
+	if err := tx.Raw(scope+scheduleExceptionsChecksSQL, networkID, versionID).Scan(&exceptions).Error; err != nil {
 		return err
 	}
 	removed := make(map[string]map[string]bool)
@@ -278,7 +285,7 @@ func validateRemainingOperatingDays(tx *gorm.DB, networkID, versionID string, da
 		}
 	}
 	var rows []struct{ RouteID, ServiceID string }
-	if err := tx.Raw(frozenScheduleScopeSQL+`SELECT DISTINCT route_id,service_id FROM eligible_trips`, networkID, versionID).Scan(&rows).Error; err != nil {
+	if err := tx.Raw(scope+`SELECT DISTINCT route_id,service_id FROM eligible_trips`, networkID, versionID).Scan(&rows).Error; err != nil {
 		return err
 	}
 	routeHasService := make(map[string]bool)

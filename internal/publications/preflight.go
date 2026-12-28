@@ -201,6 +201,10 @@ func (r *PreflightReport) evaluateOperationalChecks() {
 		r.addBlocker("source_unverified", 1)
 	}
 
+	r.evaluateOperationalDataChecks()
+}
+
+func (r *PreflightReport) evaluateOperationalDataChecks() {
 	s := r.Stats
 
 	if s.Assignments == 0 {

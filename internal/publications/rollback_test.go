@@ -35,7 +35,7 @@ func TestRollbackPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, first := prepareActivationFixture(t, ctx, db)
-	if _, err := repo.ActivatePublication(ctx, first, policy); err != nil {
+	if _, err := repo.activatePublicationAt(ctx, first, policy, now); err != nil {
 		t.Fatal(err)
 	}
 
@@ -53,7 +53,7 @@ func TestRollbackPublication(t *testing.T) {
 	next.ExpectedRevision = 1
 	next.ExpectedPreviousVersionID = &first.EffectiveVersionID
 	next.RetireLegacyVersionID = nil
-	if _, err := repo.ActivatePublication(ctx, next, policy); err != nil {
+	if _, err := repo.activatePublicationAt(ctx, next, policy, now); err != nil {
 		t.Fatal(err)
 	}
 

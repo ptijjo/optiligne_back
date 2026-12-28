@@ -13,6 +13,11 @@ import (
 	"gorm.io/gorm"
 )
 
+// Service dates in the fixture are fixed; use a fixed server clock too.
+func activationFixtureNow() time.Time {
+	return time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+}
+
 func prepareActivationFixture(t *testing.T, ctx context.Context, db *gorm.DB) (BuildInput, ActivationInput) {
 	t.Helper()
 	buildInput := publicationRaceInput(t, ctx, db)
@@ -53,7 +58,7 @@ func TestActivatePublication(t *testing.T) {
 	}
 	expect := func(t *testing.T, in ActivationInput, p DistancePolicy, want error) {
 		t.Helper()
-		out, err := repo.ActivatePublication(ctx, in, p)
+		out, err := repo.activatePublicationAt(ctx, in, p, activationFixtureNow)
 		if out != nil || !errors.Is(err, want) {
 			t.Fatalf("expected %v, got event=%+v err=%v", want, out, err)
 		}
@@ -106,7 +111,7 @@ func TestActivatePublication(t *testing.T) {
 	t.Run("atomic_on_database_failure", func(t *testing.T) {
 		exec(t, "ALTER TABLE feed_versions ADD CONSTRAINT test_activation_failure CHECK (NOT active OR network_id IS NULL)")
 		defer exec(t, "ALTER TABLE feed_versions DROP CONSTRAINT test_activation_failure")
-		out, err := repo.ActivatePublication(ctx, input, policy)
+		out, err := repo.activatePublicationAt(ctx, input, policy, activationFixtureNow)
 		var state interface{ SQLState() string }
 		if out != nil || !errors.As(err, &state) || state.SQLState() != "23514" {
 			t.Fatalf("expected injected constraint failure, got %v; %v", out, err)
@@ -114,7 +119,7 @@ func TestActivatePublication(t *testing.T) {
 		assertUnchanged(t)
 	})
 	t.Run("successful_activation_and_build_retry", func(t *testing.T) {
-		out, err := repo.ActivatePublication(ctx, input, policy)
+		out, err := repo.activatePublicationAt(ctx, input, policy, activationFixtureNow)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -151,7 +156,7 @@ func TestActivatePublication(t *testing.T) {
 		expect(t, next, policy, ErrActivationConflict)
 		next.ExpectedRevision = 1
 		next.ExpectedPreviousVersionID = &input.EffectiveVersionID
-		out, err := repo.ActivatePublication(ctx, next, policy)
+		out, err := repo.activatePublicationAt(ctx, next, policy, activationFixtureNow)
 		if err != nil || out == nil || out.Revision != 2 || out.PreviousVersionID == nil ||
 			*out.PreviousVersionID != input.EffectiveVersionID {
 			t.Fatalf("expected second activation, got %v; %v", out, err)
@@ -217,7 +222,7 @@ func TestActivationConcurrency(t *testing.T) {
 			t.Fatal(err)
 		}
 		run := func(conn *gorm.DB) error {
-			_, err := NewRepository(conn).ActivatePublication(ctx, input, DefaultDistancePolicy())
+			_, err := NewRepository(conn).activatePublicationAt(ctx, input, DefaultDistancePolicy(), activationFixtureNow)
 			return err
 		}
 		a := startPublicationBlockedWorker(t, ctx, db, run)
@@ -261,7 +266,7 @@ func TestActivationConcurrency(t *testing.T) {
 			t.Fatal(err)
 		}
 		worker := startPublicationBlockedWorker(t, ctx, db, func(conn *gorm.DB) error {
-			_, err := NewRepository(conn).ActivatePublication(ctx, input, DefaultDistancePolicy())
+			_, err := NewRepository(conn).activatePublicationAt(ctx, input, DefaultDistancePolicy(), activationFixtureNow)
 			return err
 		})
 		if err := holder.Commit().Error; err != nil {
@@ -290,7 +295,7 @@ func TestActivationConcurrency(t *testing.T) {
 			t.Fatal(err)
 		}
 		worker := startPublicationBlockedWorker(t, ctx, db, func(conn *gorm.DB) error {
-			_, err := NewRepository(conn).ActivatePublication(ctx, input, DefaultDistancePolicy())
+			_, err := NewRepository(conn).activatePublicationAt(ctx, input, DefaultDistancePolicy(), activationFixtureNow)
 			return err
 		})
 		if err := holder.Commit().Error; err != nil {

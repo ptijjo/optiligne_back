@@ -122,9 +122,21 @@ func setupPublicationBuildFixture(t *testing.T, tx *gorm.DB, forActivation ...bo
 	if activation {
 		exec(t, "ALTER TABLE networks ADD COLUMN enabled boolean NOT NULL DEFAULT true, ADD COLUMN timezone varchar(64) NOT NULL DEFAULT 'Europe/Paris'")
 		exec(t, "CREATE UNIQUE INDEX ux_activation_active ON feed_versions(network_id) WHERE network_id IS NOT NULL AND active")
-		exec(t, `INSERT INTO routes(id,feed_version_id,route_id,short_name,long_name,route_type)
-			VALUES ('legacy-route','legacy','1001','L1','Assigned line',3)`)
+		// The emergency snapshot must actually be usable. Copy the original
+		// source, not the corrected effective version or the current draft.
+		if err := copyOfficialData(tx, "source-1", "legacy"); err != nil {
+			t.Fatal(err)
+		}
+		exec(t, "UPDATE routes SET route_id='1001' WHERE feed_version_id='legacy' AND route_id='rge:1001'")
+		exec(t, "UPDATE trips SET route_id='1001' WHERE feed_version_id='legacy' AND route_id='rge:1001'")
+		exec(t, "UPDATE calendars SET start_date='20000101',end_date='20991231' WHERE feed_version_id='legacy'")
+		exec(t, `INSERT INTO stop_fracs(id,feed_version_id,trip_id,stop_id,stop_sequence,frac,arrival_sec,stop_name)
+			SELECT replace(gen_random_uuid()::text,'-',''),'legacy',trip_id,stop_id,stop_sequence,frac,arrival_sec,stop_name
+			FROM stop_fracs WHERE feed_version_id='source-1'`)
 		if err := models.MigrateFeedPublicationActivations(tx); err != nil {
+			t.Fatal(err)
+		}
+		if err := models.MigrateLegacyPublicationRecovery(tx); err != nil {
 			t.Fatal(err)
 		}
 	}

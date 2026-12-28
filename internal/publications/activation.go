@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/ptijjo/optiligne_back/internal/models"
@@ -21,6 +22,7 @@ var (
 	ErrActivationRejected         = errors.New("publication activation rejected")
 	ErrActivationIsolation        = errors.New("activation requires read committed isolation")
 	ErrActivationIdentityConflict = errors.New("publication would introduce ambiguous operational identifiers")
+	ErrActivationExpired          = errors.New("publication target contains routes without remaining operating days")
 )
 
 type ActivationInput struct {
@@ -30,6 +32,7 @@ type ActivationInput struct {
 	ExpectedRevision          int64
 	ExpectedPreviousVersionID *string
 	RetireLegacyVersionID     *string
+	ResumeLegacyVersionID     *string
 	RequestedBy               string
 	Reason                    string
 }
@@ -55,6 +58,13 @@ func (in ActivationInput) valid() bool {
 		(!validIdentifier(*in.RetireLegacyVersionID, 32) || *in.RetireLegacyVersionID == in.EffectiveVersionID || in.ExpectedRevision != 0) {
 		return false
 	}
+	if in.ResumeLegacyVersionID != nil &&
+		(in.RetireLegacyVersionID != nil || in.ExpectedRevision != 2 ||
+			!validIdentifier(*in.ResumeLegacyVersionID, 32) ||
+			*in.ResumeLegacyVersionID == in.EffectiveVersionID ||
+			(in.ExpectedPreviousVersionID != nil && *in.ResumeLegacyVersionID == *in.ExpectedPreviousVersionID)) {
+		return false
+	}
 	reason := strings.TrimSpace(in.Reason)
 	return reason != "" && utf8.ValidString(reason) &&
 		!strings.ContainsRune(reason, 0) && utf8.RuneCountInString(reason) <= 500
@@ -70,6 +80,10 @@ func sameOptionalID(a, b *string) bool {
 // ActivatePublication publishes a new, never-published build only. A stale
 // request is rejected, not silently retried. Rollback uses a separate workflow.
 func (r *Repository) ActivatePublication(ctx context.Context, in ActivationInput, policy DistancePolicy) (*models.NetworkPublicationEvent, error) {
+	return r.activatePublicationAt(ctx, in, policy, time.Now)
+}
+
+func (r *Repository) activatePublicationAt(ctx context.Context, in ActivationInput, policy DistancePolicy, now func() time.Time) (*models.NetworkPublicationEvent, error) {
 	if !in.valid() {
 		return nil, ErrInvalidActivation
 	}
@@ -108,6 +122,14 @@ func (r *Repository) ActivatePublication(ctx context.Context, in ActivationInput
 			previous = &latest.EffectiveVersionID
 		}
 		if latest.Revision != in.ExpectedRevision || !sameOptionalID(previous, in.ExpectedPreviousVersionID) {
+			return ErrActivationConflict
+		}
+
+		if latest.Action == "legacy_restored" {
+			if latest.RestoredLegacyVersionID == nil || !sameOptionalID(latest.RestoredLegacyVersionID, in.ResumeLegacyVersionID) {
+				return ErrActivationConflict
+			}
+		} else if in.ResumeLegacyVersionID != nil {
 			return ErrActivationConflict
 		}
 
@@ -165,18 +187,35 @@ func (r *Repository) ActivatePublication(ctx context.Context, in ActivationInput
 		if err := tx.Exec("LOCK TABLE feed_versions IN SHARE ROW EXCLUSIVE MODE").Error; err != nil {
 			return err
 		}
+		if in.RetireLegacyVersionID != nil {
+			if err := lockLegacyForCutover(tx, in.NetworkID, *in.RetireLegacyVersionID, policy, now); err != nil {
+				return err
+			}
+		}
+		// Check the remaining service on every new publication, not only
+		// on rollback. Use the local date after waiting for the writer lock.
+		day, err := publicationBusinessDay(tx, in.NetworkID, now, in.ResumeLegacyVersionID != nil)
+		if err != nil {
+			return err
+		}
+		if err := validateRemainingOperatingDays(tx, in.NetworkID, in.EffectiveVersionID, day); err != nil {
+			if errors.Is(err, ErrRollbackExpired) {
+				return ErrActivationExpired
+			}
+			return err
+		}
 		if err := rejectActivationIdentityCollisions(tx, in.NetworkID, in.EffectiveVersionID); err != nil {
 			return err
 		}
 
 		insert := tx.Raw(`INSERT INTO network_publication_events
 			(id, network_id, revision, action, previous_version_id,
-			effective_version_id, fingerprint, retired_legacy_version_id, requested_by, reason)
-			VALUES (?,?,?,'activated',?,?,?,?,?,?)
+			effective_version_id, fingerprint, retired_legacy_version_id, resumed_legacy_version_id, requested_by, reason)
+			VALUES (?,?,?,'activated',?,?,?,?,?,?,?)
 			RETURNING id,network_id,revision,action,previous_version_id,effective_version_id,
-			fingerprint,retired_legacy_version_id,requested_by,reason,created_at`,
+			fingerprint,retired_legacy_version_id,restored_legacy_version_id,resumed_legacy_version_id,requested_by,reason,created_at`,
 			id.New(), in.NetworkID, in.ExpectedRevision+1, previous,
-			in.EffectiveVersionID, build.Fingerprint, in.RetireLegacyVersionID,
+			in.EffectiveVersionID, build.Fingerprint, in.RetireLegacyVersionID, in.ResumeLegacyVersionID,
 			in.RequestedBy, strings.TrimSpace(in.Reason)).Scan(&event)
 		if insert.Error != nil {
 			var state interface{ SQLState() string }
@@ -186,7 +225,8 @@ func (r *Repository) ActivatePublication(ctx context.Context, in ActivationInput
 			return insert.Error
 		}
 		if insert.RowsAffected != 1 || event.Revision != in.ExpectedRevision+1 ||
-			event.EffectiveVersionID != in.EffectiveVersionID {
+			event.EffectiveVersionID != in.EffectiveVersionID ||
+			!sameOptionalID(event.ResumedLegacyVersionID, in.ResumeLegacyVersionID) {
 			return ErrPreparationSnapshotMismatch
 		}
 		var activeCount int64
