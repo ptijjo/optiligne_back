@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -410,6 +411,191 @@ func TestNetworkEditorAuthorizationAPIIntegration(t *testing.T) {
 			request(t, editor, "PATCH", src+"/circuit/stops/position", correction, 403)
 			request(t, editor, "POST", base+"/imports", "<fixture-zip>", 403)
 			unchanged(t)
+		})
+	})
+
+	t.Run("authorized-network-foreign-resource-identifiers", func(t *testing.T) {
+		isolated(t, func() {
+			// Real foreign resources, not invented missing IDs. Distinct GTFS
+			// identifiers also verify scoping when the URL version is local.
+			for _, sql := range []string{
+				`INSERT INTO feed_versions(id,network_id,checksum,active) VALUES
+					('other-target','network-other','other-target-checksum',false)`,
+				`INSERT INTO routes(id,feed_version_id,route_id,agency_id,short_name,long_name,route_type) VALUES
+					('other-route','other-source','R-OTHER','A1','Other','Foreign line',3)`,
+				`INSERT INTO trips(id,feed_version_id,trip_id,route_id,service_id,shape_id,headsign,direction_id) VALUES
+					('other-trip','other-source','T-OTHER','R-OTHER','WK','SH-OTHER','Foreign destination',0)`,
+				`INSERT INTO stops(id,feed_version_id,stop_id,name,lat,lon) VALUES
+					('foreign-stop-1','other-source','S-OTHER','Foreign stop',49.0,6.702),
+					('foreign-stop-2','other-source','S-OTHER2','Foreign stop 2',49.0,6.708),
+					('foreign-target-stop','other-target','S-OTHER','Foreign changed stop',49.8,6.8),
+					('own-target-stop','source-test','S1','Own changed stop',49.8,6.8)`,
+				`INSERT INTO shapes(id,feed_version_id,shape_id,geom) VALUES
+					('other-shape','other-source','SH-OTHER',ST_GeomFromText('LINESTRING(6.7 49,6.71 49)',4326))`,
+				`INSERT INTO stop_times(id,feed_version_id,trip_id,stop_id,stop_sequence,arrival_sec,departure_sec,shape_dist) VALUES
+					('other-time-1','other-source','T-OTHER','S-OTHER',1,90000,90030,100),
+					('other-time-2','other-source','T-OTHER','S-OTHER2',2,90100,90110,500)`,
+				`INSERT INTO network_route_assignments
+					(id,network_id,route_id,operator_id,depot_id,created_by,created_at,updated_at,revision,revoked_at,revoked_by)
+					VALUES
+					('assignment-other','network-other','R-OTHER','operator-1','depot-1','fixture',now(),now(),1,NULL,NULL),
+					('assignment-other-revoked','network-other','R-OTHER','operator-1','depot-2','fixture',now(),now(),2,now(),'fixture')`,
+			} {
+				exec(t, sql)
+			}
+			const foreignCorrection = `{"routeId":"R-OTHER","tripId":"T-OTHER","stopId":"S-OTHER","lat":49.0,"lng":6.703,"expectedRevision":0}`
+			const restoreChange = `{"expectedRevision":2,"reason":"Scope fixture restore"}`
+			const foreignAssignment = `{"routeId":"R-OTHER","operatorId":"operator-1","depotId":"depot-3"}`
+			const absentAssignment = `{"routeId":"R-MISSING","operatorId":"operator-1","depotId":"depot-3"}`
+			const foreignStop = `{"routeId":"R1","tripId":"T1","stopId":"S-OTHER","lat":49.0,"lng":6.703,"expectedRevision":0}`
+			const absentStop = `{"routeId":"R1","tripId":"T1","stopId":"S-MISSING","lat":49.0,"lng":6.703,"expectedRevision":0}`
+			const applyEmpty = `{"expectedDecisions":[]}`
+
+			// Positive controls: foreign resources really are accessible to a
+			// global actor using the correct network URL.
+			request(t, superadmin, "GET", otherSrc+"/routes", "", 200)
+			request(t, superadmin, "GET", otherSrc+"/trips?route_id=R-OTHER", "", 200)
+			request(t, superadmin, "GET", otherSrc+"/circuit?route_id=R-OTHER&trip_id=T-OTHER", "", 200)
+			request(t, superadmin, "GET", other+"/assignments/assignment-other/history", "", 200)
+			request(t, superadmin, "GET", other+"/imports/job-other", "", 200)
+
+			// Prepare actual conflicts in both networks through the production
+			// HTTP write gates, then obtain their real run/item identifiers.
+			request(t, editor, "PATCH", src+"/circuit/stops/position", correction, 200)
+			request(t, superadmin, "PATCH", otherSrc+"/circuit/stops/position", foreignCorrection, 200)
+			request(t, editor, "POST", base+"/versions/source-test/reconciliations", "", 201)
+			request(t, superadmin, "POST", other+"/versions/other-target/reconciliations", "", 201)
+			request(t, editor, "POST", base+"/assignments/assignment-2/revoke", change, 200)
+			conflict := func(networkID, versionID string) (models.GTFSReconciliationRun, models.GTFSReconciliationItem) {
+				t.Helper()
+				var r models.GTFSReconciliationRun
+				var item models.GTFSReconciliationItem
+				if err := tx.Where("network_id = ? AND target_version_id = ?", networkID, versionID).Take(&r).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := tx.Where("network_id = ? AND run_id = ?", networkID, r.ID).Take(&item).Error; err != nil {
+					t.Fatal(err)
+				}
+				if item.Status != string(overrides.ReconciliationConflict) {
+					t.Fatalf("expected a real conflict in %s, got %s", networkID, item.Status)
+				}
+				return r, item
+			}
+			localRun, localItem := conflict("network-rge", "source-test")
+			foreignRun, foreignItem := conflict("network-other", "other-target")
+			localReport := base + "/reconciliations/" + localRun.ID
+			foreignReport := base + "/reconciliations/" + foreignRun.ID
+			absentReport := base + "/reconciliations/missing-run"
+			request(t, superadmin, "GET", other+"/reconciliations/"+foreignRun.ID, "", 200)
+
+			// Snapshot complete rows, not just counts: revisions, ownership and
+			// attribution must remain unchanged after every rejected request.
+			snapshot := func(t *testing.T) string {
+				t.Helper()
+				var state strings.Builder
+				for _, table := range []string{
+					"feed_versions", "stops", "manual_overrides",
+					"network_route_assignments", "network_route_assignment_events",
+					"gtfs_reconciliation_runs", "gtfs_reconciliation_items",
+					"gtfs_reconciliation_decisions", "gtfs_reconciliation_applications",
+					"gtfs_reconciliation_application_items", "gtfs_import_jobs",
+				} {
+					var rows string
+					query := "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY to_jsonb(x)::text), '[]'::jsonb)::text FROM " + table + " x"
+					if err := tx.Raw(query).Scan(&rows).Error; err != nil {
+						t.Fatal(err)
+					}
+					state.WriteString(table)
+					state.WriteString(rows)
+				}
+				return state.String()
+			}
+			before := snapshot(t)
+			noMutation := func(t *testing.T) {
+				t.Helper()
+				if after := snapshot(t); after != before {
+					t.Error("rejected cross-scope command changed fixture rows")
+				}
+				entries, err := os.ReadDir(archiveRoot)
+				if err != nil || len(entries) != 0 {
+					t.Errorf("rejected request created archive data: %d entries, %v", len(entries), err)
+				}
+			}
+
+			wrongVersion := base + "/versions/other-source"
+			missingVersion := base + "/versions/missing-version"
+			type probe struct {
+				name, method, foreignPath, absentPath, foreignBody, absentBody string
+			}
+			probes := []probe{
+				{"foreign-version-routes", "GET", wrongVersion + "/routes", missingVersion + "/routes", "", ""},
+				{"foreign-version-trips", "GET", wrongVersion + "/trips?route_id=R-OTHER", missingVersion + "/trips?route_id=R-OTHER", "", ""},
+				{"foreign-version-circuit", "GET", wrongVersion + "/circuit?route_id=R-OTHER&trip_id=T-OTHER", missingVersion + "/circuit?route_id=R-OTHER&trip_id=T-OTHER", "", ""},
+				{"foreign-version-assignments", "GET", wrongVersion + "/assignments", missingVersion + "/assignments", "", ""},
+				{"foreign-version-reconciliations", "GET", wrongVersion + "/reconciliations", missingVersion + "/reconciliations", "", ""},
+				{"foreign-route", "GET", src + "/trips?route_id=R-OTHER", src + "/trips?route_id=R-MISSING", "", ""},
+				{"foreign-trip", "GET", src + "/circuit?route_id=R1&trip_id=T-OTHER", src + "/circuit?route_id=R1&trip_id=T-MISSING", "", ""},
+				{"foreign-assignment-history", "GET", base + "/assignments/assignment-other/history", base + "/assignments/missing-assignment/history", "", ""},
+				{"foreign-run", "GET", foreignReport, absentReport, "", ""},
+				{"foreign-import", "GET", base + "/imports/job-other", base + "/imports/missing-job", "", ""},
+				{"foreign-version-correction", "PATCH", wrongVersion + "/circuit/stops/position", missingVersion + "/circuit/stops/position", foreignCorrection, foreignCorrection},
+				{"foreign-stop-correction", "PATCH", src + "/circuit/stops/position", src + "/circuit/stops/position", foreignStop, absentStop},
+				{"foreign-version-create-assignment", "POST", wrongVersion + "/assignments", missingVersion + "/assignments", foreignAssignment, foreignAssignment},
+				{"foreign-route-create-assignment", "POST", src + "/assignments", src + "/assignments", foreignAssignment, absentAssignment},
+				{"foreign-assignment-revoke", "POST", base + "/assignments/assignment-other/revoke", base + "/assignments/missing-assignment/revoke", change, change},
+				{"foreign-assignment-restore", "POST", src + "/assignments/assignment-other-revoked/restore", src + "/assignments/missing-assignment/restore", restoreChange, restoreChange},
+				{"foreign-version-restore", "POST", wrongVersion + "/assignments/assignment-2/restore", missingVersion + "/assignments/assignment-2/restore", restoreChange, restoreChange},
+				{"foreign-version-create-run", "POST", wrongVersion + "/reconciliations", missingVersion + "/reconciliations", "", ""},
+				{"foreign-run-decision", "POST", foreignReport + "/items/" + foreignItem.ID + "/decisions", absentReport + "/items/" + foreignItem.ID + "/decisions", decision, decision},
+				{"foreign-item-decision", "POST", localReport + "/items/" + foreignItem.ID + "/decisions", localReport + "/items/missing-item/decisions", decision, decision},
+				{"foreign-run-apply", "POST", foreignReport + "/apply", absentReport + "/apply", applyEmpty, applyEmpty},
+			}
+			for _, e := range probes {
+				t.Run(e.name, func(t *testing.T) {
+					bearers := []string{editor, superadmin}
+					if e.method == "GET" {
+						bearers = append(bearers, publisher)
+					}
+					for _, bearer := range bearers {
+						foreignResponse := request(t, bearer, e.method, e.foreignPath, e.foreignBody, 404)
+						absentResponse := request(t, bearer, e.method, e.absentPath, e.absentBody, 404)
+						if foreignResponse.Body.String() != absentResponse.Body.String() {
+							t.Errorf("foreign resource existence leaked: %s vs %s", foreignResponse.Body.String(), absentResponse.Body.String())
+						}
+						noMutation(t)
+					}
+				})
+			}
+
+			t.Run("editor-can-decide-and-apply-own-conflict", func(t *testing.T) {
+				request(t, editor, "POST", localReport+"/items/"+localItem.ID+"/decisions", decision, 201)
+				var recorded models.GTFSReconciliationDecision
+				if err := tx.Where("network_id = ? AND run_id = ? AND item_id = ?", "network-rge", localRun.ID, localItem.ID).
+					Take(&recorded).Error; err != nil || recorded.RequestedBy != "editor" || recorded.Revision != 1 {
+					t.Fatalf("own decision was not recorded by editor: %+v, %v", recorded, err)
+				}
+				before = snapshot(t)
+				foreignChoice := fmt.Sprintf(`{"expectedDecisions":[{"itemId":%q,"revision":1}]}`, foreignItem.ID)
+				absentChoice := `{"expectedDecisions":[{"itemId":"missing-item","revision":1}]}`
+				foreignResponse := request(t, editor, "POST", localReport+"/apply", foreignChoice, 409)
+				absentResponse := request(t, editor, "POST", localReport+"/apply", absentChoice, 409)
+				if foreignResponse.Body.String() != absentResponse.Body.String() {
+					t.Error("foreign application decision leaked existence")
+				}
+				noMutation(t)
+
+				validChoice := fmt.Sprintf(`{"expectedDecisions":[{"itemId":%q,"revision":1}]}`, localItem.ID)
+				request(t, editor, "POST", localReport+"/apply", validChoice, 201)
+				var application models.GTFSReconciliationApplication
+				if err := tx.Where("network_id = ? AND run_id = ?", "network-rge", localRun.ID).Take(&application).Error; err != nil ||
+					application.RequestedBy != "editor" {
+					t.Fatalf("own application was not recorded by editor: %+v, %v", application, err)
+				}
+				count(t, "SELECT count(*) FROM manual_overrides WHERE network_id='network-rge' AND base_version_id='source-test' AND revision=2 AND requested_by='editor'", 1)
+				count(t, "SELECT count(*) FROM manual_overrides WHERE network_id='network-other'", 1)
+				count(t, "SELECT count(*) FROM gtfs_reconciliation_decisions WHERE network_id='network-other'", 0)
+				count(t, "SELECT count(*) FROM gtfs_reconciliation_applications WHERE network_id='network-other'", 0)
+			})
 		})
 	})
 }
