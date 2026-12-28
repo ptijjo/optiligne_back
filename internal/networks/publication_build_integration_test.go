@@ -11,21 +11,15 @@ import (
 	"github.com/ptijjo/optiligne_back/internal/assignments"
 	"github.com/ptijjo/optiligne_back/internal/auth"
 	"github.com/ptijjo/optiligne_back/internal/publications"
+	"gorm.io/gorm"
 )
 
-func TestPublicationBuildAPIIntegration(t *testing.T) {
-	tx := openPublicationSourceHTTPFixture(t)
+func seedPublicationHTTPRoute(t *testing.T, tx *gorm.DB, routeID string) {
+	t.Helper()
 	exec := func(query string, args ...any) {
 		t.Helper()
 		if err := tx.Exec(query, args...).Error; err != nil {
 			t.Fatal(err)
-		}
-	}
-	count := func(want int64, query string, args ...any) {
-		t.Helper()
-		var got int64
-		if err := tx.Raw(query, args...).Scan(&got).Error; err != nil || got != want {
-			t.Fatalf("%s: got %d want %d; %v", query, got, want, err)
 		}
 	}
 	// Real, minimal assigned route. Two depots let the draft change while
@@ -60,8 +54,20 @@ func TestPublicationBuildAPIIntegration(t *testing.T) {
 			('assignment-1','network-rge','R1','operator-1','depot-1','admin-1',now(),now(),1,NULL,NULL),
 			('assignment-2','network-rge','R1','operator-1','depot-2','admin-1',now(),now(),1,NULL,NULL)`,
 	} {
-		exec(statement)
+		exec(strings.ReplaceAll(statement, "'R1'", "'"+routeID+"'"))
 	}
+}
+
+func TestPublicationBuildAPIIntegration(t *testing.T) {
+	tx := openPublicationSourceHTTPFixture(t)
+	count := func(want int64, query string, args ...any) {
+		t.Helper()
+		var got int64
+		if err := tx.Raw(query, args...).Scan(&got).Error; err != nil || got != want {
+			t.Fatalf("%s: got %d want %d; %v", query, got, want, err)
+		}
+	}
+	seedPublicationHTTPRoute(t, tx, "R1")
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	g := router.Group("/admin/networks")
