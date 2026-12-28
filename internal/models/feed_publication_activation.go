@@ -9,17 +9,19 @@ import (
 )
 
 type NetworkPublicationEvent struct {
-	ID                     string
-	NetworkID              string
-	Revision               int64
-	Action                 string
-	PreviousVersionID      *string
-	EffectiveVersionID     string
-	Fingerprint            string
-	RetiredLegacyVersionID *string
-	RequestedBy            string
-	Reason                 string
-	CreatedAt              time.Time
+	ID                      string
+	NetworkID               string
+	Revision                int64
+	Action                  string
+	PreviousVersionID       *string
+	EffectiveVersionID      string
+	Fingerprint             string
+	RetiredLegacyVersionID  *string
+	RestoredLegacyVersionID *string
+	ResumedLegacyVersionID  *string
+	RequestedBy             string
+	Reason                  string
+	CreatedAt               time.Time
 }
 
 func (NetworkPublicationEvent) TableName() string {
@@ -28,7 +30,33 @@ func (NetworkPublicationEvent) TableName() string {
 
 func MigrateFeedPublicationActivations(db *gorm.DB) error {
 	return db.Transaction(func(tx *gorm.DB) error {
+		// 0013 replaces the 0012 activation guards and recognizes emergency
+		// state. Do not reinstall the older guards during startup.
+		var upgraded bool
+		if err := tx.Raw(`SELECT EXISTS (
+			SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass(format('%I.network_publication_events',current_schema()))
+			AND attname='restored_legacy_version_id' AND NOT attisdropped
+		)`).Scan(&upgraded).Error; err != nil {
+			return err
+		}
+		if upgraded {
+			return nil
+		}
 		for _, statement := range strings.Split(migrations.FeedPublicationActivationsSQL, "-- statement") {
+			statement = strings.TrimSpace(statement)
+			if statement != "" {
+				if err := tx.Exec(statement).Error; err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
+func MigrateLegacyPublicationRecovery(db *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		for _, statement := range strings.Split(migrations.LegacyPublicationRecoverySQL, "-- statement") {
 			statement = strings.TrimSpace(statement)
 			if statement != "" {
 				if err := tx.Exec(statement).Error; err != nil {

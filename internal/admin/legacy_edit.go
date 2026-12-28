@@ -17,9 +17,14 @@ func (r *Repository) activeLegacyID(ctx context.Context) (string, error) {
 }
 
 func findActiveLegacyID(db *gorm.DB, lock bool) (string, error) {
-	query := `SELECT id FROM feed_versions
-		WHERE network_id IS NULL AND active = true
-		ORDER BY id LIMIT 2`
+	query := `SELECT f.id FROM feed_versions f
+		WHERE f.network_id IS NULL AND f.active = true`
+	if lock {
+		// An emergency legacy snapshot is operational, but permanently
+		// read-only. JSON projection also supports older test schemas.
+		query += " AND (to_jsonb(f)->>'legacy_retired_at') IS NULL"
+	}
+	query += " ORDER BY f.id LIMIT 2"
 	if lock {
 		query += " FOR UPDATE"
 	}

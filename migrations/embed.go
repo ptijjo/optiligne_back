@@ -28,3 +28,6 @@ var FeedPublicationBuildsSQL string
 
 //go:embed 0012_feed_publication_activations.sql
 var FeedPublicationActivationsSQL string
+
+//go:embed 0013_legacy_publication_recovery.sql
+var LegacyPublicationRecoverySQL string
