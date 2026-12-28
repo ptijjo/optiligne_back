@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/ptijjo/optiligne_back/internal/assignments"
 	"github.com/ptijjo/optiligne_back/internal/auth"
+	"github.com/ptijjo/optiligne_back/internal/publications"
 	"github.com/ptijjo/optiligne_back/pkg/response"
 )
 
@@ -49,6 +50,11 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 		registerAssignmentRoutes(
 			g,
 			assignments.NewRepository(h.versionCatalog.db),
+		)
+
+		registerPublicationReadRoutes(
+			g,
+			publications.NewRepository(h.versionCatalog.db),
 		)
 
 		g.GET(
