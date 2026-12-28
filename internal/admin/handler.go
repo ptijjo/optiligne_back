@@ -196,12 +196,14 @@ func writeAdminErr(c *gin.Context, err error) {
 		response.Error(c, http.StatusBadRequest, "invalid_coords", "Coordonnées ou séquence d’arrêts invalides.")
 	case errors.Is(err, ErrOSRM):
 		response.Error(c, http.StatusBadGateway, "osrm_failed", "Impossible de coller le tracé sur les rues.")
+	case errors.Is(err, ErrLegacyEditorReadOnly):
+		response.Error(c, http.StatusConflict, "legacy_editor_read_only", "L’ancien éditeur nécessite une unique version legacy active. Utilisez la gestion des versions du réseau.")
 	case errors.Is(err, ErrTripActive):
 		response.Error(c, http.StatusConflict, "trip_active", "Une course est guidée en ce moment. Réessayez plus tard.")
 	case errors.Is(err, ErrGTFSFiles):
 		log.Printf("admin gtfs files: %v", err)
 		response.Error(c, http.StatusBadGateway, "gtfs_file_failed",
-			"Modification enregistrée en base, mais la synchronisation des fichiers GTFS a échoué (droits d’écriture ou espace disque sur le volume GTFS).")
+			"La synchronisation des fichiers GTFS a échoué. Vérifiez les fichiers avant de réessayer : ils peuvent avoir été partiellement modifiés.")
 	default:
 		log.Printf("admin error: %v", err)
 		response.Error(c, http.StatusInternalServerError, "internal", "Erreur interne.")

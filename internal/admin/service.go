@@ -59,6 +59,12 @@ func (s *Service) Draft(ctx context.Context, operatorCode, depotCode, routeID, t
 
 // PatchStop déplace un arrêt (PostGIS + stops.txt).
 func (s *Service) PatchStop(ctx context.Context, operatorCode, depotCode, routeID, stopID string, lat, lng float64) (*dto.Draft, error) {
+	return runLegacyEdit(ctx, s, func(editor *Service) (*dto.Draft, error) {
+		return editor.patchStop(ctx, operatorCode, depotCode, routeID, stopID, lat, lng)
+	})
+}
+
+func (s *Service) patchStop(ctx context.Context, operatorCode, depotCode, routeID, stopID string, lat, lng float64) (*dto.Draft, error) {
 	if !validCoords(lat, lng) {
 		return nil, ErrInvalidCoords
 	}
@@ -104,6 +110,12 @@ func allowedRouteType(routeType int) bool {
 
 // PatchRouteType change le type GTFS (PostGIS + routes.txt).
 func (s *Service) PatchRouteType(ctx context.Context, operatorCode, depotCode, routeID string, routeType int) (*dto.Draft, error) {
+	return runLegacyEdit(ctx, s, func(editor *Service) (*dto.Draft, error) {
+		return editor.patchRouteType(ctx, operatorCode, depotCode, routeID, routeType)
+	})
+}
+
+func (s *Service) patchRouteType(ctx context.Context, operatorCode, depotCode, routeID string, routeType int) (*dto.Draft, error) {
 	if !allowedRouteType(routeType) {
 		return nil, ErrInvalidRouteType
 	}
@@ -196,6 +208,12 @@ func (s *Service) SearchStops(ctx context.Context, query string, limit int) ([]d
 
 // Save persiste arrêts + shape (PostGIS + GTFS/).
 func (s *Service) Save(ctx context.Context, operatorCode, depotCode, routeID string, req dto.SaveRequest) (*dto.SaveResponse, error) {
+	return runLegacyEdit(ctx, s, func(editor *Service) (*dto.SaveResponse, error) {
+		return editor.save(ctx, operatorCode, depotCode, routeID, req)
+	})
+}
+
+func (s *Service) save(ctx context.Context, operatorCode, depotCode, routeID string, req dto.SaveRequest) (*dto.SaveResponse, error) {
 	op, depot, err := s.resolve(operatorCode, depotCode)
 	if err != nil {
 		return nil, err
@@ -316,6 +334,12 @@ const placeholderStepSec = 5 * 60
 
 // CreateRoute crée une ligne (PostGIS + GTFS/) avec calendrier et courses.
 func (s *Service) CreateRoute(ctx context.Context, req dto.CreateRouteRequest) (*dto.CreateRouteResponse, error) {
+	return runLegacyEdit(ctx, s, func(editor *Service) (*dto.CreateRouteResponse, error) {
+		return editor.createRoute(ctx, req)
+	})
+}
+
+func (s *Service) createRoute(ctx context.Context, req dto.CreateRouteRequest) (*dto.CreateRouteResponse, error) {
 	op, depot, err := s.resolve(req.OperatorCode, req.DepotCode)
 	if err != nil {
 		return nil, err
@@ -376,11 +400,11 @@ func (s *Service) CreateRoute(ctx context.Context, req dto.CreateRouteRequest) (
 	in := CreateRouteInput{
 		FeedID: scope.FeedID, OperatorID: scope.OperatorID, DepotID: scope.DepotID,
 		AgencyID: scope.AgencyID,
-		RouteID: routeID, ShortName: shortName, LongName: longName, RouteType: req.RouteType,
+		RouteID:  routeID, ShortName: shortName, LongName: longName, RouteType: req.RouteType,
 		ShapeID: shapeID, Stops: stops, ShapePoints: pts,
 		Calendar: CalendarInput{
 			ServiceID: serviceID,
-			Monday: cal.Monday, Tuesday: cal.Tuesday, Wednesday: cal.Wednesday,
+			Monday:    cal.Monday, Tuesday: cal.Tuesday, Wednesday: cal.Wednesday,
 			Thursday: cal.Thursday, Friday: cal.Friday, Saturday: cal.Saturday, Sunday: cal.Sunday,
 			StartDate: cal.StartDate, EndDate: cal.EndDate,
 		},
@@ -410,7 +434,7 @@ func (s *Service) CreateRoute(ctx context.Context, req dto.CreateRouteRequest) (
 		}
 		if err := s.files.UpsertCalendar(CalendarFileRow{
 			ServiceID: fileService,
-			Monday: cal.Monday, Tuesday: cal.Tuesday, Wednesday: cal.Wednesday,
+			Monday:    cal.Monday, Tuesday: cal.Tuesday, Wednesday: cal.Wednesday,
 			Thursday: cal.Thursday, Friday: cal.Friday, Saturday: cal.Saturday, Sunday: cal.Sunday,
 			StartDate: cal.StartDate, EndDate: cal.EndDate,
 		}); err != nil {
@@ -449,7 +473,13 @@ func (s *Service) CreateRoute(ctx context.Context, req dto.CreateRouteRequest) (
 }
 
 // PatchTripStopTimes met à jour les horaires d'une course (PostGIS + stop_times.txt).
-func (s *Service) PatchTripStopTimes(
+func (s *Service) PatchTripStopTimes(ctx context.Context, operatorCode, depotCode, routeID, tripID string, req dto.PatchTripStopTimesRequest) (*dto.PatchTripStopTimesResponse, error) {
+	return runLegacyEdit(ctx, s, func(editor *Service) (*dto.PatchTripStopTimesResponse, error) {
+		return editor.patchTripStopTimes(ctx, operatorCode, depotCode, routeID, tripID, req)
+	})
+}
+
+func (s *Service) patchTripStopTimes(
 	ctx context.Context,
 	operatorCode, depotCode, routeID, tripID string,
 	req dto.PatchTripStopTimesRequest,

@@ -5,8 +5,8 @@ import (
 
 	"github.com/ptijjo/optiligne_back/internal/admin/dto"
 	"github.com/ptijjo/optiligne_back/internal/catalog"
-	guidancedto "github.com/ptijjo/optiligne_back/internal/guidance/dto"
 	"github.com/ptijjo/optiligne_back/internal/gtfs"
+	guidancedto "github.com/ptijjo/optiligne_back/internal/guidance/dto"
 	"github.com/ptijjo/optiligne_back/internal/models"
 	"github.com/ptijjo/optiligne_back/internal/scope"
 	"github.com/ptijjo/optiligne_back/pkg/id"
@@ -26,6 +26,8 @@ type draftRow struct {
 
 // Store lit / écrit le brouillon éditeur.
 type Store interface {
+	// WithLegacyEdit verrouille le feed legacy pendant toute la modification.
+	WithLegacyEdit(ctx context.Context, edit func(Store) error) error
 	LoadDraft(ctx context.Context, operatorCode, depotCode, routeID, tripID string) (*dto.Draft, error)
 	SearchStops(ctx context.Context, query string, limit int) ([]dto.StopHit, error)
 	UpdateStop(ctx context.Context, feedID, stopID string, lat, lng float64) error
@@ -92,7 +94,8 @@ type TripInput struct {
 
 // Repository GORM + PostGIS.
 type Repository struct {
-	db *gorm.DB
+	db           *gorm.DB
+	legacyFeedID string // renseigné uniquement dans la transaction de modification
 }
 
 func NewRepository(db *gorm.DB) *Repository {
@@ -100,25 +103,29 @@ func NewRepository(db *gorm.DB) *Repository {
 }
 
 func (r *Repository) LoadDraft(ctx context.Context, operatorCode, depotCode, routeID, tripID string) (*dto.Draft, error) {
+	feedID, err := r.activeLegacyID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	depots := scope.DepotCodes(depotCode)
 	if len(depots) == 0 {
 		return nil, catalog.ErrScopeRequired
 	}
 	var row draftRow
-	err := r.db.WithContext(ctx).Raw(`
+	err = r.db.WithContext(ctx).Raw(`
 		SELECT r.route_id, r.short_name, r.long_name, r.route_type, t.trip_id, t.shape_id,
 		       fv.id AS feed_id, fv.feed_version
 		FROM routes r
 		JOIN route_assignments a ON a.route_id = r.route_id AND a.feed_version_id = r.feed_version_id
 		JOIN operators o ON o.id = a.operator_id
-		JOIN depots d ON d.id = a.depot_id
-		JOIN feed_versions fv ON fv.id = r.feed_version_id AND fv.active = true
+		JOIN depots d ON d.id = a.depot_id AND d.operator_id = a.operator_id
+		JOIN feed_versions fv ON fv.id = r.feed_version_id AND fv.active = true AND fv.network_id IS NULL
 		JOIN trips t ON t.route_id = r.route_id AND t.feed_version_id = r.feed_version_id
-		WHERE o.code = ? AND d.code IN ? AND r.route_id = ?
+		WHERE fv.id = ? AND o.code = ? AND d.code IN ? AND r.route_id = ?
 		  AND (? = '' OR t.trip_id = ?)
 		ORDER BY t.trip_id
 		LIMIT 1
-	`, operatorCode, depots, routeID, tripID, tripID).Scan(&row).Error
+	`, feedID, operatorCode, depots, routeID, tripID, tripID).Scan(&row).Error
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +149,7 @@ func (r *Repository) LoadDraft(ctx context.Context, operatorCode, depotCode, rou
 		DepartureSec int
 	}
 	var stops []stopRow
-	if err := r.db.WithContext(ctx).Raw(`
+	if err = r.db.WithContext(ctx).Raw(`
 		SELECT st.stop_id, s.name, st.stop_sequence, s.lat, s.lon,
 			st.arrival_sec AS arrival_sec, st.departure_sec AS departure_sec
 		FROM stop_times st
@@ -183,33 +190,39 @@ func shapeFromStops(stops []dto.EditorStop) guidancedto.LineString {
 }
 
 func (r *Repository) UpdateRouteType(ctx context.Context, feedID, routeID string, routeType int) error {
-	res := r.db.WithContext(ctx).Exec(
-		`UPDATE routes SET route_type = ? WHERE feed_version_id = ? AND route_id = ?`,
-		routeType, feedID, routeID,
-	)
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return catalog.ErrRouteNotFound
-	}
-	return nil
+	return r.withLegacyWrite(ctx, feedID, func(tx *gorm.DB) error {
+		res := tx.Exec(
+			`UPDATE routes SET route_type = ? WHERE feed_version_id = ? AND route_id = ?`,
+			routeType, feedID, routeID,
+		)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return catalog.ErrRouteNotFound
+		}
+		return nil
+	})
 }
 
 func (r *Repository) SearchStops(ctx context.Context, query string, limit int) ([]dto.StopHit, error) {
+	feedID, err := r.activeLegacyID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if limit <= 0 || limit > 20 {
 		limit = 20
 	}
 	q := "%" + query + "%"
 	var rows []dto.StopHit
-	err := r.db.WithContext(ctx).Raw(`
+	err = r.db.WithContext(ctx).Raw(`
 		SELECT s.stop_id, s.name, s.lat, s.lon AS lng
 		FROM stops s
-		JOIN feed_versions fv ON fv.id = s.feed_version_id AND fv.active = true
-		WHERE s.name ILIKE ?
+		JOIN feed_versions fv ON fv.id = s.feed_version_id AND fv.active = true AND fv.network_id IS NULL
+		WHERE fv.id = ? AND s.name ILIKE ?
 		ORDER BY s.name ASC
 		LIMIT ?
-	`, q, limit).Scan(&rows).Error
+	`, feedID, q, limit).Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}
@@ -220,48 +233,57 @@ func (r *Repository) SearchStops(ctx context.Context, query string, limit int) (
 }
 
 func (r *Repository) UpdateStop(ctx context.Context, feedID, stopID string, lat, lng float64) error {
-	res := r.db.WithContext(ctx).Exec(
-		`UPDATE stops SET lat = ?, lon = ? WHERE feed_version_id = ? AND stop_id = ?`,
-		lat, lng, feedID, stopID,
-	)
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return catalog.ErrRouteNotFound
-	}
-	return nil
+	return r.withLegacyWrite(ctx, feedID, func(tx *gorm.DB) error {
+		res := tx.Exec(
+			`UPDATE stops SET lat = ?, lon = ? WHERE feed_version_id = ? AND stop_id = ?`,
+			lat, lng, feedID, stopID,
+		)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return catalog.ErrRouteNotFound
+		}
+		return nil
+	})
 }
 
 func (r *Repository) UpsertStop(ctx context.Context, feedID string, stop dto.EditorStop) error {
-	res := r.db.WithContext(ctx).Exec(
-		`UPDATE stops SET lat = ?, lon = ?, name = ? WHERE feed_version_id = ? AND stop_id = ?`,
-		stop.Lat, stop.Lng, stop.Name, feedID, stop.StopID,
-	)
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected > 0 {
-		return nil
-	}
-	return r.db.WithContext(ctx).Create(&models.Stop{
-		ID: id.New(), FeedVersionID: feedID, StopID: stop.StopID,
-		Name: stop.Name, Lat: stop.Lat, Lon: stop.Lng,
-	}).Error
+	return r.withLegacyWrite(ctx, feedID, func(tx *gorm.DB) error {
+		res := tx.Exec(
+			`UPDATE stops SET lat = ?, lon = ?, name = ? WHERE feed_version_id = ? AND stop_id = ?`,
+			stop.Lat, stop.Lng, stop.Name, feedID, stop.StopID,
+		)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected > 0 {
+			return nil
+		}
+		return tx.Create(&models.Stop{
+			ID: id.New(), FeedVersionID: feedID, StopID: stop.StopID,
+			Name: stop.Name, Lat: stop.Lat, Lon: stop.Lng,
+		}).Error
+	})
 }
 
 func (r *Repository) UpdateShape(ctx context.Context, feedID, shapeID string, pts []gtfs.ShapePoint) error {
-	if len(pts) < 2 {
-		return ErrShapeTooShort
-	}
-	wkt := gtfs.LineStringWKT(pts)
-	return r.db.WithContext(ctx).Exec(
-		`UPDATE shapes SET geom = ST_SetSRID(ST_GeomFromText(?), 4326) WHERE feed_version_id = ? AND shape_id = ?`,
-		wkt, feedID, shapeID,
-	).Error
+	return r.withLegacyWrite(ctx, feedID, func(tx *gorm.DB) error {
+		if len(pts) < 2 {
+			return ErrShapeTooShort
+		}
+		wkt := gtfs.LineStringWKT(pts)
+		return tx.Exec(
+			`UPDATE shapes SET geom = ST_SetSRID(ST_GeomFromText(?), 4326) WHERE feed_version_id = ? AND shape_id = ?`,
+			wkt, feedID, shapeID,
+		).Error
+	})
 }
 
 func (r *Repository) ListSiblingShapeIDs(ctx context.Context, feedID, routeID, tripID string) ([]string, error) {
+	if err := r.requireLegacyID(ctx, feedID); err != nil {
+		return nil, err
+	}
 	var ids []string
 	err := r.db.WithContext(ctx).Raw(`
 		WITH pattern AS (
@@ -288,6 +310,9 @@ func (r *Repository) ListSiblingShapeIDs(ctx context.Context, feedID, routeID, t
 }
 
 func (r *Repository) ListSiblingTripIDs(ctx context.Context, feedID, routeID, tripID string) ([]string, error) {
+	if err := r.requireLegacyID(ctx, feedID); err != nil {
+		return nil, err
+	}
 	var ids []string
 	err := r.db.WithContext(ctx).Raw(`
 		WITH pattern AS (
@@ -307,6 +332,9 @@ func (r *Repository) ListSiblingTripIDs(ctx context.Context, feedID, routeID, tr
 }
 
 func (r *Repository) ListTripStopTimes(ctx context.Context, feedID, tripID string) ([]dto.TimedStop, error) {
+	if err := r.requireLegacyID(ctx, feedID); err != nil {
+		return nil, err
+	}
 	var rows []dto.TimedStop
 	err := r.db.WithContext(ctx).Raw(`
 		SELECT st.stop_id, st.stop_sequence, st.arrival_sec, st.departure_sec,
@@ -320,7 +348,7 @@ func (r *Repository) ListTripStopTimes(ctx context.Context, feedID, tripID strin
 }
 
 func (r *Repository) ReplaceTripStopTimes(ctx context.Context, feedID, tripID string, stops []dto.TimedStop) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return r.withLegacyWrite(ctx, feedID, func(tx *gorm.DB) error {
 		if err := tx.Exec(`DELETE FROM stop_times WHERE feed_version_id = ? AND trip_id = ?`, feedID, tripID).Error; err != nil {
 			return err
 		}
@@ -350,58 +378,66 @@ func (r *Repository) ReplaceTripStopTimes(ctx context.Context, feedID, tripID st
 }
 
 func (r *Repository) RebuildFracsForTrips(ctx context.Context, feedID string, tripIDs []string) error {
-	if len(tripIDs) == 0 {
-		return nil
-	}
-	// Sous-requête : PostgreSQL refuse de référencer la cible UPDATE (sf) dans un JOIN du FROM.
-	return r.db.WithContext(ctx).Exec(`
-		UPDATE stop_fracs AS sf
-		SET
-			frac = computed.frac,
-			stop_name = computed.stop_name
-		FROM (
-			SELECT
-				sf2.id AS id,
-				COALESCE(
-					ST_LineLocatePoint(sh.geom, ST_SetSRID(ST_MakePoint(s.lon, s.lat), 4326)),
-					sf2.frac
-				) AS frac,
-				COALESCE(s.name, sf2.stop_name) AS stop_name
-			FROM stop_fracs sf2
-			JOIN trips t ON t.trip_id = sf2.trip_id AND t.feed_version_id = sf2.feed_version_id
-			JOIN shapes sh ON sh.shape_id = t.shape_id AND sh.feed_version_id = t.feed_version_id
-			JOIN stops s ON s.stop_id = sf2.stop_id AND s.feed_version_id = sf2.feed_version_id
-			WHERE sf2.feed_version_id = ? AND sf2.trip_id IN ?
-		) AS computed
-		WHERE sf.id = computed.id
-	`, feedID, tripIDs).Error
+	return r.withLegacyWrite(ctx, feedID, func(tx *gorm.DB) error {
+		if len(tripIDs) == 0 {
+			return nil
+		}
+		// Sous-requête : PostgreSQL refuse de référencer la cible UPDATE (sf) dans un JOIN du FROM.
+		return tx.Exec(`
+			UPDATE stop_fracs AS sf
+			SET
+				frac = computed.frac,
+				stop_name = computed.stop_name
+			FROM (
+				SELECT
+					sf2.id AS id,
+					COALESCE(
+						ST_LineLocatePoint(sh.geom, ST_SetSRID(ST_MakePoint(s.lon, s.lat), 4326)),
+						sf2.frac
+					) AS frac,
+					COALESCE(s.name, sf2.stop_name) AS stop_name
+				FROM stop_fracs sf2
+				JOIN trips t ON t.trip_id = sf2.trip_id AND t.feed_version_id = sf2.feed_version_id
+				JOIN shapes sh ON sh.shape_id = t.shape_id AND sh.feed_version_id = t.feed_version_id
+				JOIN stops s ON s.stop_id = sf2.stop_id AND s.feed_version_id = sf2.feed_version_id
+				WHERE sf2.feed_version_id = ? AND sf2.trip_id IN ?
+			) AS computed
+			WHERE sf.id = computed.id
+		`, feedID, tripIDs).Error
+	})
 }
 
 func (r *Repository) RecomputeFracs(ctx context.Context, feedID string, shapeIDs []string) error {
-	if len(shapeIDs) == 0 {
-		return nil
-	}
-	return r.db.WithContext(ctx).Exec(`
-		UPDATE stop_fracs AS sf
-		SET frac = computed.frac
-		FROM (
-			SELECT
-				sf2.id AS id,
-				COALESCE(
-					ST_LineLocatePoint(sh.geom, ST_SetSRID(ST_MakePoint(s.lon, s.lat), 4326)),
-					sf2.frac
-				) AS frac
-			FROM stop_fracs sf2
-			JOIN trips t ON t.trip_id = sf2.trip_id AND t.feed_version_id = sf2.feed_version_id
-			JOIN shapes sh ON sh.shape_id = t.shape_id AND sh.feed_version_id = t.feed_version_id
-			JOIN stops s ON s.stop_id = sf2.stop_id AND s.feed_version_id = sf2.feed_version_id
-			WHERE sf2.feed_version_id = ? AND t.shape_id IN ?
-		) AS computed
-		WHERE sf.id = computed.id
-	`, feedID, shapeIDs).Error
+	return r.withLegacyWrite(ctx, feedID, func(tx *gorm.DB) error {
+		if len(shapeIDs) == 0 {
+			return nil
+		}
+		return tx.Exec(`
+			UPDATE stop_fracs AS sf
+			SET frac = computed.frac
+			FROM (
+				SELECT
+					sf2.id AS id,
+					COALESCE(
+						ST_LineLocatePoint(sh.geom, ST_SetSRID(ST_MakePoint(s.lon, s.lat), 4326)),
+						sf2.frac
+					) AS frac
+				FROM stop_fracs sf2
+				JOIN trips t ON t.trip_id = sf2.trip_id AND t.feed_version_id = sf2.feed_version_id
+				JOIN shapes sh ON sh.shape_id = t.shape_id AND sh.feed_version_id = t.feed_version_id
+				JOIN stops s ON s.stop_id = sf2.stop_id AND s.feed_version_id = sf2.feed_version_id
+				WHERE sf2.feed_version_id = ? AND t.shape_id IN ?
+			) AS computed
+			WHERE sf.id = computed.id
+		`, feedID, shapeIDs).Error
+	})
 }
 
 func (r *Repository) ResolveScope(ctx context.Context, operatorCode, depotCode string) (*ScopeInfo, error) {
+	feedID, err := r.activeLegacyID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var row struct {
 		FeedID      string
 		FeedVersion string
@@ -410,7 +446,7 @@ func (r *Repository) ResolveScope(ctx context.Context, operatorCode, depotCode s
 		AgencyID    string
 		ServiceID   string
 	}
-	err := r.db.WithContext(ctx).Raw(`
+	err = r.db.WithContext(ctx).Raw(`
 		SELECT fv.id AS feed_id, fv.feed_version, o.id AS operator_id, d.id AS depot_id,
 		       COALESCE((
 		         SELECT r.agency_id FROM routes r
@@ -425,9 +461,9 @@ func (r *Repository) ResolveScope(ctx context.Context, operatorCode, depotCode s
 		FROM operators o
 		JOIN depots d ON d.operator_id = o.id
 		CROSS JOIN feed_versions fv
-		WHERE o.code = ? AND d.code = ? AND fv.active = true
+		WHERE o.code = ? AND d.code = ? AND fv.active = true AND fv.network_id IS NULL AND fv.id = ?
 		LIMIT 1
-	`, operatorCode, primaryDepot(depotCode)).Scan(&row).Error
+	`, operatorCode, primaryDepot(depotCode), feedID).Scan(&row).Error
 	if err != nil {
 		return nil, err
 	}
@@ -452,7 +488,7 @@ func (r *Repository) CreateRoute(ctx context.Context, in CreateRouteInput) error
 		return ErrInvalidSchedule
 	}
 	wkt := gtfs.LineStringWKT(in.ShapePoints)
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return r.withLegacyWrite(ctx, in.FeedID, func(tx *gorm.DB) error {
 		route := models.Route{
 			ID: id.New(), FeedVersionID: in.FeedID, RouteID: in.RouteID,
 			AgencyID: in.AgencyID, ShortName: in.ShortName, LongName: in.LongName, RouteType: in.RouteType,

@@ -9,8 +9,8 @@ import (
 	"github.com/ptijjo/optiligne_back/internal/admin"
 	"github.com/ptijjo/optiligne_back/internal/admin/dto"
 	"github.com/ptijjo/optiligne_back/internal/catalog"
-	guidancedto "github.com/ptijjo/optiligne_back/internal/guidance/dto"
 	"github.com/ptijjo/optiligne_back/internal/gtfs"
+	guidancedto "github.com/ptijjo/optiligne_back/internal/guidance/dto"
 )
 
 type fakeStore struct {
@@ -27,6 +27,10 @@ type fakeStore struct {
 	lastRouteType   int
 	scope           *admin.ScopeInfo
 	created         *admin.CreateRouteInput
+}
+
+func (f *fakeStore) WithLegacyEdit(_ context.Context, edit func(admin.Store) error) error {
+	return edit(f)
 }
 
 func (f *fakeStore) LoadDraft(_ context.Context, _, _, _, tripID string) (*dto.Draft, error) {
