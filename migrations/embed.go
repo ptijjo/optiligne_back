@@ -34,3 +34,6 @@ var LegacyPublicationRecoverySQL string
 
 //go:embed 0014_publication_authorization.sql
 var PublicationAuthorizationSQL string
+
+//go:embed 0015_publication_grant_events.sql
+var PublicationGrantEventsSQL string
