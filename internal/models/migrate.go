@@ -74,6 +74,10 @@ func AutoMigrate(db *gorm.DB) error {
 		return err
 	}
 
+	if err := MigratePublicationAuthorization(db); err != nil {
+		return err
+	}
+
 	return db.Exec(`
 		CREATE INDEX IF NOT EXISTS idx_shapes_geom
 		ON shapes USING GIST (geom)

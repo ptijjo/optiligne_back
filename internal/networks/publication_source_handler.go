@@ -169,6 +169,8 @@ func (h *publicationSourceHandler) preflight(c *gin.Context) {
 
 func writePublicationSourceError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, errPublicationForbidden):
+		writePublicationForbidden(c)
 	case errors.Is(err, publications.ErrInvalidSourceReview):
 		response.Error(c, http.StatusBadRequest, "invalid_source_review", "Vérification de source invalide.")
 	case errors.Is(err, publications.ErrInvalidPreflight):

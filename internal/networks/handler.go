@@ -52,25 +52,15 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 			assignments.NewRepository(h.versionCatalog.db),
 		)
 
-		registerPublicationReadRoutes(
-			g,
-			publications.NewRepository(h.versionCatalog.db),
-		)
-
-		registerPublicationSourceRoutes(
-			g,
-			publications.NewRepository(h.versionCatalog.db),
-		)
-
-		registerPublicationBuildRoutes(
-			g,
-			publications.NewRepository(h.versionCatalog.db),
-		)
-
-		registerPublicationLifecycleRoutes(
-			g,
-			publications.NewRepository(h.versionCatalog.db),
-		)
+		// All production publication routes share the same fail-closed gate.
+		db := h.versionCatalog.db
+		publicationRoutes := g.Group("", requirePublicationPermission(db))
+		readStore := publications.NewRepository(db)
+		writeStore := &authorizedPublicationStore{Repository: readStore, db: db}
+		registerPublicationReadRoutes(publicationRoutes, readStore)
+		registerPublicationSourceRoutes(publicationRoutes, writeStore)
+		registerPublicationBuildRoutes(publicationRoutes, writeStore)
+		registerPublicationLifecycleRoutes(publicationRoutes, writeStore)
 
 		g.GET(
 			"/:networkId/versions/:versionId/routes",
