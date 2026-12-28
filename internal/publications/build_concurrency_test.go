@@ -20,7 +20,7 @@ import (
 
 // Unlike the sequential integration test, the fixture here is committed.
 // Each test owns a unique schema and independent database connections.
-func openPublicationConcurrencyFixture(t *testing.T) *gorm.DB {
+func openPublicationConcurrencyFixture(t *testing.T, forActivation ...bool) *gorm.DB {
 	t.Helper()
 	dsn := os.Getenv("OPTILIGNE_TEST_DATABASE_URL")
 	if dsn == "" {
@@ -88,7 +88,7 @@ func openPublicationConcurrencyFixture(t *testing.T) *gorm.DB {
 	if err := tx.Exec("SET LOCAL search_path TO " + schema + ", public").Error; err != nil {
 		t.Fatal(err)
 	}
-	setupPublicationBuildFixture(t, tx)
+	setupPublicationBuildFixture(t, tx, forActivation...)
 	if err := tx.Commit().Error; err != nil {
 		t.Fatal(err)
 	}

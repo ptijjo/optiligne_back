@@ -10,7 +10,7 @@ import (
 )
 
 // setupPublicationBuildFixture runs inside a schema-scoped transaction.
-func setupPublicationBuildFixture(t *testing.T, tx *gorm.DB) {
+func setupPublicationBuildFixture(t *testing.T, tx *gorm.DB, forActivation ...bool) {
 	t.Helper()
 	exec := func(t *testing.T, query string, args ...any) {
 		t.Helper()
@@ -111,8 +111,22 @@ func setupPublicationBuildFixture(t *testing.T, tx *gorm.DB) {
 			('network-rge','source-1','approved','admin-1','Verified source'),
 			('network-rge','source-test','test','admin-1','Synthetic feed')`,
 	}
+	activation := len(forActivation) == 1 && forActivation[0]
 	for _, statement := range fixtures {
+		if activation {
+			statement = strings.ReplaceAll(statement, "'R1'", "'rge:1001'")
+			statement = strings.ReplaceAll(statement, "'old-route'", "'1001'")
+		}
 		exec(t, statement)
+	}
+	if activation {
+		exec(t, "ALTER TABLE networks ADD COLUMN enabled boolean NOT NULL DEFAULT true")
+		exec(t, "CREATE UNIQUE INDEX ux_activation_active ON feed_versions(network_id) WHERE network_id IS NOT NULL AND active")
+		exec(t, `INSERT INTO routes(id,feed_version_id,route_id,short_name,long_name,route_type)
+			VALUES ('legacy-route','legacy','1001','L1','Assigned line',3)`)
+		if err := models.MigrateFeedPublicationActivations(tx); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 }

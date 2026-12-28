@@ -208,10 +208,14 @@ func verifySealedBuild(tx *gorm.DB, build *models.NetworkPublicationBuild) error
 	var count int64
 	if err := tx.Raw(`
 		SELECT COUNT(*)
-		FROM feed_versions
-		WHERE id = ? AND network_id = ? AND source_version_id = ?
-		  AND kind = 'effective'
-		  AND NOT active AND sealed_at IS NOT NULL AND checksum = ?
+		FROM feed_versions f
+		JOIN network_publication_builds b
+		  ON b.effective_version_id = f.id AND b.network_id = f.network_id
+		  AND b.source_version_id = f.source_version_id
+		  AND b.created_at = f.sealed_at
+		WHERE f.id = ? AND f.network_id = ? AND f.source_version_id = ?
+		  AND f.kind = 'effective'
+		  AND f.checksum = ?
 	`, build.EffectiveVersionID, build.NetworkID, build.SourceVersionID,
 		"effective:"+build.Fingerprint).Scan(&count).Error; err != nil {
 		return err
