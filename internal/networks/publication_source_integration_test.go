@@ -16,9 +16,9 @@ import (
 	"gorm.io/gorm"
 )
 
-// Exercise the actual HTTP mapping and database sealing, without publishing
-// anything or using an existing operational database.
-func TestPublicationSourceAPIIntegration(t *testing.T) {
+// Each caller uses an isolated schema rolled back at test cleanup.
+func openPublicationSourceHTTPFixture(t *testing.T) *gorm.DB {
+	t.Helper()
 	dsn := os.Getenv("OPTILIGNE_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("OPTILIGNE_TEST_DATABASE_URL is not configured")
@@ -31,7 +31,7 @@ func TestPublicationSourceAPIIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	t.Cleanup(func() { pool.Close() })
 	var database string
 	if err := db.Raw("SELECT current_database()").Scan(&database).Error; err != nil {
 		t.Fatal(err)
@@ -51,7 +51,7 @@ func TestPublicationSourceAPIIntegration(t *testing.T) {
 	if tx.Error != nil {
 		t.Fatal(tx.Error)
 	}
-	defer tx.Rollback()
+	t.Cleanup(func() { tx.Rollback() })
 	exec := func(query string, args ...any) {
 		t.Helper()
 		if err := tx.Exec(query, args...).Error; err != nil {
@@ -98,6 +98,13 @@ func TestPublicationSourceAPIIntegration(t *testing.T) {
 		('source-1','network-rge','source-checksum',false),
 		('source-test','network-rge','test-checksum',false),
 		('other-source','network-other','other-checksum',false)`)
+	return tx
+}
+
+// Exercise the actual HTTP mapping and database sealing, without publishing
+// anything or using an existing operational database.
+func TestPublicationSourceAPIIntegration(t *testing.T) {
+	tx := openPublicationSourceHTTPFixture(t)
 	gin.SetMode(gin.TestMode)
 	router := publicationSourceTestRouter(publications.NewRepository(tx), true)
 	const path = "/admin/networks/network-rge/publications/sources/source-1"

@@ -62,6 +62,11 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 			publications.NewRepository(h.versionCatalog.db),
 		)
 
+		registerPublicationBuildRoutes(
+			g,
+			publications.NewRepository(h.versionCatalog.db),
+		)
+
 		g.GET(
 			"/:networkId/versions/:versionId/routes",
 			h.listVersionRoutes,

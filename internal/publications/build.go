@@ -177,10 +177,22 @@ func (r *Repository) BuildPublication(ctx context.Context, in BuildInput, policy
 		if err := tx.Create(&build).Error; err != nil {
 			return err
 		}
-		if err := verifySealedBuild(tx, &build); err != nil {
+		// Return the persisted receipt, including PostgreSQL's timestamp
+		// precision. Creation and idempotent reuse expose the same values.
+		var persisted models.NetworkPublicationBuild
+		stored := tx.Raw(`SELECT * FROM network_publication_builds
+			WHERE network_id=? AND effective_version_id=?`,
+			in.NetworkID, effectiveID).Scan(&persisted)
+		if stored.Error != nil {
+			return stored.Error
+		}
+		if stored.RowsAffected != 1 || persisted.Fingerprint != fingerprint {
+			return ErrPreparationSnapshotMismatch
+		}
+		if err := verifySealedBuild(tx, &persisted); err != nil {
 			return err
 		}
-		result = &build
+		result = &persisted
 		return nil
 	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 
