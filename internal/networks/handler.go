@@ -74,6 +74,7 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 		registerPublicationBuildRoutes(publicationRoutes, writeStore)
 		registerPublicationLifecycleRoutes(publicationRoutes, writeStore)
 		registerPublicationGrantRoutes(g, db)
+		registerEditorGrantRoutes(g, db)
 
 		draftRoutes.GET(
 			"/:networkId/versions/:versionId/routes",

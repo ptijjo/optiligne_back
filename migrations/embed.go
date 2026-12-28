@@ -40,3 +40,6 @@ var PublicationGrantEventsSQL string
 
 //go:embed 0016_network_editor_authorization.sql
 var NetworkEditorAuthorizationSQL string
+
+//go:embed 0017_network_editor_grant_events.sql
+var NetworkEditorGrantEventsSQL string
