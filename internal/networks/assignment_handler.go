@@ -361,6 +361,13 @@ func writeAssignmentError(
 			"Cette affectation existe déjà.",
 		)
 
+	case errors.Is(err, models.ErrFeedVersionReadOnly):
+		response.Error(
+			c, http.StatusConflict,
+			"version_read_only",
+			"Cette version GTFS est en lecture seule.",
+		)
+
 	case errors.Is(err, assignments.ErrActiveVersion):
 		response.Error(
 			c, http.StatusConflict,

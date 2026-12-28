@@ -87,6 +87,10 @@ func TestConcurrentStopPositionOverrides(t *testing.T) {
 			return err
 		}
 
+		if err := models.MigrateFeedPublicationProvenance(tx); err != nil {
+			return err
+		}
+
 		if err := models.MigrateManualOverrides(tx); err != nil {
 			return err
 		}

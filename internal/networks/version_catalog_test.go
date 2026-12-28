@@ -71,6 +71,10 @@ func TestVersionCatalogIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := models.MigrateFeedPublicationProvenance(tx); err != nil {
+		t.Fatal(err)
+	}
+
 	network := models.Network{
 		ID:       "network-rge",
 		Code:     "rge",

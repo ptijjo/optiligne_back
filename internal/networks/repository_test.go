@@ -56,6 +56,7 @@ func TestRepository_Networks(t *testing.T) {
 				start_date TEXT NOT NULL DEFAULT '',
 				end_date TEXT NOT NULL DEFAULT '',
 				active BOOLEAN NOT NULL,
+				kind TEXT NOT NULL DEFAULT 'official',
 				created_at TIMESTAMPTZ NOT NULL
 			) ON COMMIT DROP`,
 
@@ -71,6 +72,8 @@ func TestRepository_Networks(t *testing.T) {
 				('rge-v2', 'network-rge', '20260201', false, '2026-02-01'),
 				('casas-v1', 'network-casas', '20260101', false, '2026-01-01'),
 				('legacy-v1', NULL, '20250101', true, '2025-01-01')`,
+			`UPDATE feed_versions SET kind = 'effective' WHERE id = 'rge-v1'`,
+			`UPDATE feed_versions SET kind = 'legacy' WHERE id = 'legacy-v1'`,
 		}
 
 		for _, query := range queries {
@@ -174,6 +177,10 @@ func TestRepository_Networks(t *testing.T) {
 
 			if latest.ID != "rge-v2" {
 				t.Fatal("latest version must be first")
+			}
+
+			if latest.Kind != "official" || versions[1].Kind != "effective" {
+				t.Fatalf("unexpected version kinds: %+v", versions)
 			}
 
 			if latest.Active {

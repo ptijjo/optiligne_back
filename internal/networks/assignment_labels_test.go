@@ -76,6 +76,10 @@ func TestAssignmentReadLabels(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := models.MigrateFeedPublicationProvenance(tx); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := models.MigrateNetworkRouteAssignments(tx); err != nil {
 		t.Fatal(err)
 	}

@@ -55,9 +55,9 @@ func (r *Repository) CreateReconciliationRun(
 				return err
 			}
 
-			var version models.FeedVersion
+			var version models.FeedVersionProvenance
 
-			err := tx.Clauses(clause.Locking{
+			err := tx.Select("id", "active", "kind").Clauses(clause.Locking{
 				Strength: "SHARE",
 			}).Where(
 				"network_id = ? AND id = ?",
@@ -75,6 +75,9 @@ func (r *Repository) CreateReconciliationRun(
 
 			if version.Active {
 				return ErrReconciliationTargetActive
+			}
+			if !version.CanEditDraft() {
+				return models.ErrFeedVersionReadOnly
 			}
 
 			var correctionCount int64

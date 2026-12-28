@@ -1,6 +1,7 @@
 package models
 
 import (
+	"errors"
 	"strings"
 	"time"
 
@@ -25,12 +26,25 @@ const (
 	FeedSourceTest       FeedSourceReviewStatus = "test"
 )
 
+// ErrFeedVersionReadOnly identifies a version that cannot be used for draft writes.
+var ErrFeedVersionReadOnly = errors.New("feed version is read-only")
+
 // FeedVersionProvenance is a read-only projection of feed_versions.
 type FeedVersionProvenance struct {
 	ID              string
 	NetworkID       *string
 	Kind            FeedVersionKind
+	Active          bool
 	SourceVersionID *string
+}
+
+func (FeedVersionProvenance) TableName() string {
+	return "feed_versions"
+}
+
+// CanEditDraft deliberately fails closed for unknown or non-official kinds.
+func (v FeedVersionProvenance) CanEditDraft() bool {
+	return v.Kind == FeedVersionOfficial && !v.Active
 }
 
 // NetworkFeedSourceReview records an immutable source classification.

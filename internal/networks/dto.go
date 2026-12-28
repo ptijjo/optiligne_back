@@ -1,6 +1,10 @@
 package networks
 
-import "time"
+import (
+	"time"
+
+	"github.com/ptijjo/optiligne_back/internal/models"
+)
 
 type NetworkSummary struct {
 	ID              string  `json:"id"`
@@ -13,14 +17,15 @@ type NetworkSummary struct {
 }
 
 type VersionSummary struct {
-	ID          string    `json:"id"`
-	NetworkID   string    `json:"network_id"`
-	FeedVersion string    `json:"feed_version"`
-	Publisher   string    `json:"publisher"`
-	StartDate   string    `json:"start_date"`
-	EndDate     string    `json:"end_date"`
-	Active      bool      `json:"active"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID          string                 `json:"id"`
+	NetworkID   string                 `json:"network_id"`
+	FeedVersion string                 `json:"feed_version"`
+	Publisher   string                 `json:"publisher"`
+	StartDate   string                 `json:"start_date"`
+	EndDate     string                 `json:"end_date"`
+	Active      bool                   `json:"active"`
+	Kind        models.FeedVersionKind `json:"kind"`
+	CreatedAt   time.Time              `json:"created_at"`
 
 	RouteCount    int64 `json:"route_count"`
 	TripCount     int64 `json:"trip_count"`

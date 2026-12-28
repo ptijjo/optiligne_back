@@ -71,6 +71,10 @@ func TestStopPositionOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := models.MigrateFeedPublicationProvenance(tx); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := models.MigrateManualOverrides(tx); err != nil {
 		t.Fatal(err)
 	}

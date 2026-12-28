@@ -158,6 +158,13 @@ func writeReconciliationErr(c *gin.Context, err error) {
 			"Rapport de réconciliation introuvable.",
 		)
 
+	case errors.Is(err, models.ErrFeedVersionReadOnly):
+		response.Error(
+			c, http.StatusConflict,
+			"version_read_only",
+			"Cette version GTFS est en lecture seule.",
+		)
+
 	case errors.Is(
 		err,
 		overrides.ErrReconciliationTargetActive,

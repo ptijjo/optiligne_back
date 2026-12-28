@@ -97,7 +97,7 @@ func validateReconciliationRunTx(
 		return nil, err
 	}
 
-	var version models.FeedVersion
+	var version models.FeedVersionProvenance
 
 	var applicationCount int64
 
@@ -119,6 +119,7 @@ func validateReconciliationRunTx(
 	}
 
 	err = tx.WithContext(ctx).
+		Select("id", "active", "kind").
 		Clauses(clause.Locking{
 			Strength: "SHARE",
 		}).
@@ -139,6 +140,9 @@ func validateReconciliationRunTx(
 
 	if version.Active {
 		return nil, ErrReconciliationTargetActive
+	}
+	if !version.CanEditDraft() {
+		return nil, models.ErrFeedVersionReadOnly
 	}
 
 	var items []models.GTFSReconciliationItem

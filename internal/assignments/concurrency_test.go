@@ -98,6 +98,10 @@ func TestConcurrentRouteAssignments(t *testing.T) {
 			return err
 		}
 
+		if err := models.MigrateFeedPublicationProvenance(tx); err != nil {
+			return err
+		}
+
 		if err := models.MigrateNetworkRouteAssignments(tx); err != nil {
 			return err
 		}

@@ -158,6 +158,9 @@ func (r *Repository) changeState(
 				if version.Active {
 					return ErrActiveVersion
 				}
+				if !version.CanEditDraft() {
+					return models.ErrFeedVersionReadOnly
+				}
 
 				var count int64
 

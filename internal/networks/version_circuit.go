@@ -42,6 +42,7 @@ type VersionCircuit struct {
 	ShapeID          string                 `json:"shapeId"`
 	FeedVersion      string                 `json:"feedVersion"`
 	Active           bool                   `json:"active"`
+	Kind             models.FeedVersionKind `json:"kind"`
 	HasOfficialShape bool                   `json:"hasOfficialShape"`
 	Shape            guidancedto.LineString `json:"shape" gorm:"-"`
 	Stops            []CircuitStop          `json:"stops" gorm:"-"`
@@ -74,7 +75,8 @@ func (r *VersionCatalog) LoadCircuit(
 			t.trip_id,
 			COALESCE(t.shape_id, '') AS shape_id,
 			COALESCE(f.feed_version, '') AS feed_version,
-			f.active
+			f.active,
+			f.kind
 		FROM routes r
 		JOIN trips t
 			ON t.route_id = r.route_id
@@ -157,6 +159,8 @@ func (r *VersionCatalog) LoadCircuit(
 		DesiredValue   string
 	}
 
+	// Effective snapshots must never consult the live draft corrections.
+	useDraftCorrections := out.Kind == models.FeedVersionOfficial
 	var rows []stopRow
 
 	err = r.db.WithContext(ctx).Raw(`
@@ -179,7 +183,7 @@ func (r *VersionCatalog) LoadCircuit(
     LEFT JOIN LATERAL (
         SELECT revision
         FROM manual_overrides
-        WHERE network_id = ?
+        WHERE ? AND network_id = ?
             AND entity_kind = 'stop'
             AND entity_id = st.stop_id
             AND field = 'position'
@@ -189,7 +193,7 @@ func (r *VersionCatalog) LoadCircuit(
     LEFT JOIN LATERAL (
         SELECT revision, desired_value
         FROM manual_overrides
-        WHERE network_id = ?
+        WHERE ? AND network_id = ?
             AND entity_kind = 'stop'
             AND entity_id = st.stop_id
             AND field = 'position'
@@ -201,8 +205,8 @@ func (r *VersionCatalog) LoadCircuit(
         AND st.trip_id = ?
     ORDER BY st.stop_sequence
 `,
-		networkID,
-		networkID,
+		useDraftCorrections, networkID,
+		useDraftCorrections, networkID,
 		versionID,
 		tripID,
 	).Scan(&rows).Error
@@ -238,8 +242,8 @@ func (r *VersionCatalog) LoadCircuit(
 			ArrivalSec:   row.ArrivalSec,
 			DepartureSec: row.DepartureSec,
 			Revision:     row.Revision,
-			CanEdit:      !out.Active && row.LatestRevision == row.Revision,
-			NeedsRebase:  row.LatestRevision > row.Revision,
+			CanEdit:      useDraftCorrections && !out.Active && row.LatestRevision == row.Revision,
+			NeedsRebase:  useDraftCorrections && row.LatestRevision > row.Revision,
 		}
 
 		if row.Revision > 0 {
@@ -305,9 +309,9 @@ func (r *VersionCatalog) SaveCircuitStopPosition(
 				return err
 			}
 
-			var version models.FeedVersion
+			var version models.FeedVersionProvenance
 
-			err := tx.Clauses(clause.Locking{
+			err := tx.Select("id", "active", "kind").Clauses(clause.Locking{
 				Strength: "SHARE",
 			}).
 				Where(
@@ -326,6 +330,9 @@ func (r *VersionCatalog) SaveCircuitStopPosition(
 
 			if version.Active {
 				return ErrVersionActive
+			}
+			if !version.CanEditDraft() {
+				return models.ErrFeedVersionReadOnly
 			}
 
 			var count int64

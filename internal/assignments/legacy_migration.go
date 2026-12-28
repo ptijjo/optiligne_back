@@ -116,6 +116,9 @@ func (r *Repository) MigrateLegacyRGE(
 			if target.Active {
 				return ErrActiveVersion
 			}
+			if !target.CanEditDraft() {
+				return models.ErrFeedVersionReadOnly
+			}
 
 			var rows []legacyAssignmentRow
 

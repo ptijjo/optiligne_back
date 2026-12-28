@@ -84,6 +84,21 @@ func (r *Repository) SaveStopPosition(
 				return err
 			}
 
+			var version models.FeedVersionProvenance
+			if err := tx.
+				Select("id", "active", "kind").
+				Clauses(clause.Locking{Strength: "SHARE"}).
+				Where("network_id = ? AND id = ?", networkID, baseVersionID).
+				Take(&version).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrStopNotFound
+				}
+				return err
+			}
+			if !version.CanEditDraft() {
+				return models.ErrFeedVersionReadOnly
+			}
+
 			var latest models.ManualOverride
 
 			err := tx.

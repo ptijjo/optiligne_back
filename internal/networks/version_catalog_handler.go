@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
+	"github.com/ptijjo/optiligne_back/internal/models"
 	"github.com/ptijjo/optiligne_back/internal/networkaccess"
 	"github.com/ptijjo/optiligne_back/internal/overrides"
 	"github.com/ptijjo/optiligne_back/pkg/response"
@@ -109,6 +110,13 @@ func writeVersionCatalogErr(c *gin.Context, err error) {
 			http.StatusNotFound,
 			"circuit_element_not_found",
 			"Circuit ou arrêt introuvable.",
+		)
+
+	case errors.Is(err, models.ErrFeedVersionReadOnly):
+		response.Error(
+			c, http.StatusConflict,
+			"version_read_only",
+			"Cette version GTFS est en lecture seule.",
 		)
 
 	case errors.Is(err, ErrVersionActive),

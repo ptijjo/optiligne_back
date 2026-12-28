@@ -118,6 +118,7 @@ func (r *Repository) Versions(
 			f.start_date,
 			f.end_date,
 			f.active,
+			f.kind,
 			f.created_at,
 
 			(SELECT COUNT(*) FROM routes r

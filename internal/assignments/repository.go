@@ -112,6 +112,9 @@ func (r *Repository) Create(
 			if version.Active {
 				return ErrActiveVersion
 			}
+			if !version.CanEditDraft() {
+				return models.ErrFeedVersionReadOnly
+			}
 
 			var routeCount int64
 
@@ -198,11 +201,11 @@ func findVersion(
 	tx *gorm.DB,
 	networkID string,
 	versionID string,
-) (*models.FeedVersion, error) {
-	var version models.FeedVersion
+) (*models.FeedVersionProvenance, error) {
+	var version models.FeedVersionProvenance
 
 	err := tx.
-		Select("id", "active").
+		Select("id", "active", "kind").
 		Where(
 			"id = ? AND network_id = ?",
 			versionID,
