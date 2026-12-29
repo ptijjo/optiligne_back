@@ -13,6 +13,7 @@ import (
 )
 
 const writeQueueSize = 16
+const pongWait = 75 * time.Second
 
 type incoming struct {
 	Type    string  `json:"type"`
@@ -21,7 +22,6 @@ type incoming struct {
 	TS      int64   `json:"ts"`
 	Heading float64 `json:"heading"`
 }
-
 type outgoing struct {
 	Type     string  `json:"type"`
 	Frac     float64 `json:"frac"`
@@ -37,6 +37,8 @@ type Hub struct {
 	svc       *guidance.Service
 	origins   map[string]struct{}
 	upgrader  websocket.Upgrader
+	mu        sync.Mutex
+	connected map[string]struct{}
 }
 
 func NewHub(svc *guidance.Service, allowedOrigins string) *Hub {
@@ -47,16 +49,12 @@ func NewHub(svc *guidance.Service, allowedOrigins string) *Hub {
 			allow[o] = struct{}{}
 		}
 	}
-	h := &Hub{svc: svc, origins: allow}
+	h := &Hub{svc: svc, origins: allow, connected: make(map[string]struct{})}
 	h.upgrader = websocket.Upgrader{
-		ReadBufferSize:  1024,
-		WriteBufferSize: 1024,
+		ReadBufferSize: 1024, WriteBufferSize: 1024,
 		CheckOrigin: func(r *http.Request) bool {
 			origin := r.Header.Get("Origin")
-			if origin == "" {
-				return true
-			}
-			if len(allow) == 0 {
+			if origin == "" || len(allow) == 0 {
 				return true
 			}
 			_, ok := allow[origin]
@@ -67,8 +65,21 @@ func NewHub(svc *guidance.Service, allowedOrigins string) *Hub {
 }
 
 // RegisterRoutes monte GET /ws/guidance.
-func (h *Hub) RegisterRoutes(r *gin.Engine) {
-	r.GET("/ws/guidance", h.serve)
+func (h *Hub) RegisterRoutes(r *gin.Engine) { r.GET("/ws/guidance", h.serve) }
+
+func (h *Hub) reserve(sessionID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, exists := h.connected[sessionID]; exists {
+		return false
+	}
+	h.connected[sessionID] = struct{}{}
+	return true
+}
+func (h *Hub) release(sessionID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.connected, sessionID)
 }
 
 func (h *Hub) serve(c *gin.Context) {
@@ -77,45 +88,68 @@ func (h *Hub) serve(c *gin.Context) {
 		c.Status(http.StatusNotFound)
 		return
 	}
+	if !h.reserve(sessionID) {
+		c.Status(http.StatusConflict)
+		return
+	}
+	defer h.release(sessionID)
+	if !h.svc.SessionExists(sessionID) {
+		c.Status(http.StatusNotFound)
+		return
+	}
 	conn, err := h.upgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
 		return
 	}
 	conn.SetReadLimit(4096)
+	if err := conn.SetReadDeadline(time.Now().Add(pongWait)); err != nil {
+		_ = conn.Close()
+		return
+	}
+	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(pongWait)) })
 	out := make(chan []byte, writeQueueSize)
+	done := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		defer conn.Close()
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
-			case msg, ok := <-out:
-				if !ok {
+			case <-done:
+				return
+			case msg := <-out:
+				if err := conn.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
 					return
 				}
-				_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 				if err := conn.WriteMessage(websocket.TextMessage, msg); err != nil {
 					return
 				}
 			case <-ticker.C:
-				_ = conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second))
+				if !h.svc.SessionExists(sessionID) {
+					return
+				}
+				if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); err != nil {
+					return
+				}
 			}
 		}
 	}()
 	defer func() {
-		close(out)
-		wg.Wait()
+		close(done)
 		_ = conn.Close()
-		// Quitter le mobile / coupure réseau → libérer le verrou admin.
-		h.svc.End(sessionID)
+		wg.Wait()
+		// La session métier survit à la coupure. DELETE et le TTL restent responsables de sa fin.
 	}()
-
 	var lastTS int64
 	for {
 		_, data, err := conn.ReadMessage()
 		if err != nil {
+			return
+		}
+		if !h.svc.SessionExists(sessionID) {
 			return
 		}
 		var msg incoming
@@ -136,10 +170,7 @@ func (h *Hub) serve(c *gin.Context) {
 		if err != nil {
 			continue
 		}
-		payload, _ := json.Marshal(outgoing{
-			Type: "guidance", Frac: g.Frac, OffsetM: g.OffsetM,
-			NextStop: g.NextStop, DelayS: g.DelayS, TravelS: g.TravelS, State: g.State,
-		})
+		payload, _ := json.Marshal(outgoing{Type: "guidance", Frac: g.Frac, OffsetM: g.OffsetM, NextStop: g.NextStop, DelayS: g.DelayS, TravelS: g.TravelS, State: g.State})
 		_ = Enqueue(out, payload)
 	}
 }
