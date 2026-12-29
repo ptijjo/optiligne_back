@@ -43,3 +43,6 @@ var NetworkEditorAuthorizationSQL string
 
 //go:embed 0017_network_editor_grant_events.sql
 var NetworkEditorGrantEventsSQL string
+
+//go:embed 0018_progressive_publication.sql
+var ProgressivePublicationSQL string

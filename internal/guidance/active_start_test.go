@@ -75,6 +75,9 @@ func TestOperationalGuidanceStart(t *testing.T) {
 				ELSE 'effective' END
 		) STORED
 	`)
+	exec(t, `CREATE TABLE networks (id varchar(32) PRIMARY KEY, code varchar(64) NOT NULL UNIQUE)`)
+	exec(t, `INSERT INTO networks VALUES ('network-casas','casas'), ('network-rge','rge'),
+        ('network-other','other'), ('network-private','private')`)
 	exec(t, `
 		INSERT INTO feed_versions (id,network_id,source_version_id,checksum,active,sealed_at)
 		VALUES

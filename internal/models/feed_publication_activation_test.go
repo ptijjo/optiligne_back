@@ -179,7 +179,7 @@ func TestFeedPublicationActivationMigration(t *testing.T) {
 		expectState(t, "55000", eventSQL, "bad-event", rge, 1, "activated", nil, "effective-1", fingerprint2, "legacy")
 		expectState(t, "55000", eventSQL, "bad-event", rge, 1, "activated", nil, "unsealed", fingerprintUnsealed, "legacy")
 		expectState(t, "55000", eventSQL, "bad-event", rge, 1, "activated", nil, "other-effective", fingerprintOther, "legacy")
-		expectState(t, "55000", eventSQL, "bad-event", rge, 1, "activated", nil, "effective-1", fingerprint1, nil)
+		expectState(t, "55000", eventSQL, "bad-event", rge, 1, "activated", nil, "effective-bad", fingerprintBad, nil)
 		expectState(t, "55000", eventSQL, "bad-event", rge, 1, "activated", nil, "effective-1", fingerprint1, "wrong-legacy")
 		assertActive(t, "legacy", 0)
 	})
@@ -187,6 +187,33 @@ func TestFeedPublicationActivationMigration(t *testing.T) {
 		expectState(t, "55000", eventSQL, "bad-event", rge, 1, "activated", nil, "effective-bad", fingerprintBad, "legacy")
 		expectState(t, "55000", eventSQL, "bad-event", other, 1, "activated", nil, "other-effective", fingerprintOther, "legacy")
 		assertActive(t, "legacy", 0)
+	})
+	t.Run("progressive_networks_coexist_and_migration_is_idempotent", func(t *testing.T) {
+		// Isolate this branch of history from the existing global cutover tests.
+		const savepoint = "progressive_networks"
+		if err := tx.SavePoint(savepoint).Error; err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := tx.RollbackTo(savepoint).Error; err != nil {
+				t.Fatal(err)
+			}
+		}()
+		create(t, &Route{ID: "legacy-casas-route", FeedVersionID: "legacy", RouteID: "casas:1001", ShortName: "57S1", LongName: "Line 1", RouteType: 712})
+		create(t, &RouteAssignment{ID: "legacy-casas-dep", FeedVersionID: "legacy", OperatorID: "op", DepotID: "dep1", RouteID: "casas:1001"})
+		exec(t, eventSQL, "progressive-casas", other, 1, "activated", nil, "other-effective", fingerprintOther, nil)
+		count(t, 2, "SELECT count(*) FROM feed_versions WHERE active")
+		// An explicit global cutover cannot retire legacy behind another publication.
+		expectState(t, "55000", eventSQL, "bad-event", rge, 1, "activated", nil, "effective-1", fingerprint1, "legacy")
+		exec(t, eventSQL, "progressive-rge", rge, 1, "activated", nil, "effective-1", fingerprint1, nil)
+		count(t, 3, "SELECT count(*) FROM feed_versions WHERE active")
+		count(t, 1, "SELECT count(*) FROM feed_versions WHERE id='legacy' AND active AND legacy_retired_at IS NULL")
+		count(t, 3, "SELECT count(*) FROM route_assignments WHERE feed_version_id='legacy'")
+		if err := AutoMigrate(tx); err != nil {
+			t.Fatal(err)
+		}
+		count(t, 3, "SELECT count(*) FROM feed_versions WHERE active")
+		count(t, 2, "SELECT count(*) FROM network_publication_events")
 	})
 	t.Run("first_cutover_is_atomic", func(t *testing.T) {
 		// Force the final target update to fail, after legacy retirement.

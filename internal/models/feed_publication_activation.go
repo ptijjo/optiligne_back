@@ -56,7 +56,9 @@ func MigrateFeedPublicationActivations(db *gorm.DB) error {
 
 func MigrateLegacyPublicationRecovery(db *gorm.DB) error {
 	return db.Transaction(func(tx *gorm.DB) error {
-		for _, statement := range strings.Split(migrations.LegacyPublicationRecoverySQL, "-- statement") {
+		// 0018 replaces only the lifecycle validation function. Install it
+		// atomically with 0013 on every startup, including schema upgrades.
+		for _, statement := range strings.Split(migrations.LegacyPublicationRecoverySQL+"\n-- statement\n"+migrations.ProgressivePublicationSQL, "-- statement") {
 			statement = strings.TrimSpace(statement)
 			if statement != "" {
 				if err := tx.Exec(statement).Error; err != nil {

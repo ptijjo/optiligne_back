@@ -204,7 +204,7 @@ func (r *Repository) activatePublicationAt(ctx context.Context, in ActivationInp
 			}
 			return err
 		}
-		if err := rejectActivationIdentityCollisions(tx, in.NetworkID, in.EffectiveVersionID); err != nil {
+		if err := rejectActivationIdentityCollisions(tx, in.NetworkID, in.EffectiveVersionID, in.RetireLegacyVersionID != nil || in.ResumeLegacyVersionID != nil); err != nil {
 			return err
 		}
 
@@ -269,7 +269,7 @@ func verifyFrozenAssignments(tx *gorm.DB, networkID, effectiveID string) error {
 
 // An operator may have access to multiple depots. Reject duplicate public route
 // or trip identifiers across its active network feeds even across depots.
-func rejectActivationIdentityCollisions(tx *gorm.DB, networkID, effectiveID string) error {
+func rejectActivationIdentityCollisions(tx *gorm.DB, networkID, effectiveID string, replacingLegacy bool) error {
 	var collision bool
 	err := tx.Raw(`WITH target AS (
 		SELECT DISTINCT operator_id, route_id
@@ -277,7 +277,18 @@ func rejectActivationIdentityCollisions(tx *gorm.DB, networkID, effectiveID stri
 	), other AS (
 		SELECT DISTINCT a.operator_id, a.route_id, a.feed_version_id
 		FROM route_assignments a JOIN feed_versions f ON f.id=a.feed_version_id
-		WHERE f.active AND f.network_id<>? AND f.kind='effective' AND f.sealed_at IS NOT NULL
+		WHERE f.active AND (
+            (f.network_id<>? AND f.kind='effective' AND f.sealed_at IS NOT NULL)
+            OR (NOT ? AND f.network_id IS NULL AND f.kind='legacy' AND NOT EXISTS (
+                SELECT 1 FROM networks n
+                WHERE (n.id=? OR EXISTS (
+                    SELECT 1 FROM feed_versions p
+                    WHERE p.network_id=n.id AND p.active AND p.kind='effective' AND p.sealed_at IS NOT NULL
+                ))
+                AND (left(a.route_id,length(n.code)+1)=n.code||':'
+                     OR (n.code='rge' AND a.route_id ~ '^[0-9]+$'))
+            ))
+        )
 	)
 	SELECT EXISTS (
 		SELECT 1 FROM target t JOIN other o
@@ -288,7 +299,7 @@ func rejectActivationIdentityCollisions(tx *gorm.DB, networkID, effectiveID stri
 		JOIN other o ON o.operator_id=t.operator_id
 		JOIN trips existing ON existing.feed_version_id=o.feed_version_id
 		  AND existing.route_id=o.route_id AND existing.trip_id=incoming.trip_id
-	)`, effectiveID, networkID, effectiveID).Scan(&collision).Error
+	)`, effectiveID, networkID, replacingLegacy, networkID, effectiveID).Scan(&collision).Error
 	if err != nil {
 		return err
 	}

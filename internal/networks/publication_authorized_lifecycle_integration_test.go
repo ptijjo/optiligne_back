@@ -221,7 +221,21 @@ func TestAuthorizedPublicationLifecycleAPIIntegration(t *testing.T) {
 	a["confirmed"] = false
 	action(first, "activate", a, 400, 0, "")
 	a["confirmed"] = true
+	a["expectedFingerprint"] = strings.Repeat("0", 64)
 	action(first, "activate", a, 409, 0, "")
+	a["expectedFingerprint"] = first.Fingerprint
+	// A scoped publisher may publish this network while legacy stays active.
+	// Roll back the isolated branch so the existing global recovery tests
+	// still begin with an unpublished network.
+	if err := tx.SavePoint("progressive_publisher").Error; err != nil {
+		t.Fatal(err)
+	}
+	action(first, "activate", a, 201, 1, "activated")
+	state("active", 1, first.EffectiveVersionID, "legacy")
+	count(1, "SELECT count(*) FROM feed_versions WHERE id='legacy' AND active AND legacy_retired_at IS NULL")
+	if err := tx.RollbackTo("progressive_publisher").Error; err != nil {
+		t.Fatal(err)
+	}
 	a["retireLegacyVersionId"] = "legacy"
 	action(first, "activate", a, 403, 0, "")
 	actor = "operator"

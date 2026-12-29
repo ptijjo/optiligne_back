@@ -138,7 +138,7 @@ func (r *Repository) rollbackPublicationAt(ctx context.Context, in RollbackInput
 		if err := validateRemainingOperatingDays(tx, in.NetworkID, in.EffectiveVersionID, day); err != nil {
 			return err
 		}
-		if err := rejectActivationIdentityCollisions(tx, in.NetworkID, in.EffectiveVersionID); err != nil {
+		if err := rejectActivationIdentityCollisions(tx, in.NetworkID, in.EffectiveVersionID, false); err != nil {
 			return err
 		}
 

@@ -18,7 +18,14 @@ var (
 const activeFeedPredicate = `
 	fv.active = true
 	AND (
-		(fv.kind = 'legacy' AND fv.network_id IS NULL)
+		(fv.kind = 'legacy' AND fv.network_id IS NULL AND NOT EXISTS (
+            SELECT 1 FROM feed_versions published
+            JOIN networks n ON n.id = published.network_id
+            WHERE published.active AND published.kind = 'effective'
+              AND published.sealed_at IS NOT NULL
+              AND (left(r.route_id, length(n.code) + 1) = n.code || ':'
+                   OR (n.code = 'rge' AND r.route_id ~ '^[0-9]+$'))
+        ))
 		OR (
 			fv.kind = 'effective'
 			AND fv.network_id IS NOT NULL

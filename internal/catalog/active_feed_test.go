@@ -80,6 +80,9 @@ func TestOperationalCatalogIsolation(t *testing.T) {
 		) STORED
 	`)
 
+	exec(t, `CREATE TABLE networks (id varchar(32) PRIMARY KEY, code varchar(64) NOT NULL UNIQUE)`)
+	exec(t, `INSERT INTO networks VALUES ('network-casas','casas'), ('network-rge','rge'),
+        ('network-other','other'), ('network-private','private')`)
 	exec(t, `
 		INSERT INTO feed_versions (id,network_id,source_version_id,checksum,active,sealed_at)
 		VALUES
@@ -262,6 +265,43 @@ func TestOperationalCatalogIsolation(t *testing.T) {
 		exec(t, "ALTER TABLE calendars RENAME COLUMN feed_version_id TO unavailable_feed_version_id")
 		if _, err := repo.TripsOnDate(ctx, "operator", depots, "L1", day); err == nil {
 			t.Fatal("calendar error swallowed")
+		}
+	})
+
+	run("published_network_shadows_legacy_even_without_matching_assignment", func(t *testing.T) {
+		exec(t, `INSERT INTO routes (id,feed_version_id,route_id,short_name,long_name,route_type) VALUES
+            ('old-casas-route','legacy','casas:R1','Old CASAS','Old CASAS',3),
+            ('removed-casas-route','legacy','casas:removed','Removed','Removed',3),
+            ('numeric-rge-route','legacy','1001','Old numeric RGE','Old numeric RGE',3)`)
+		exec(t, `INSERT INTO route_assignments (id,feed_version_id,operator_id,depot_id,route_id) VALUES
+            ('old-casas-assignment','legacy','op1','d1','casas:R1'),
+            ('removed-casas-assignment','legacy','op1','d1','casas:removed'),
+            ('numeric-rge-assignment','legacy','op1','d1','1001')`)
+		exec(t, `INSERT INTO trips (id,feed_version_id,trip_id,route_id,service_id,shape_id) VALUES
+            ('old-casas-trip','legacy','casas:T1','casas:R1','WK','SH'),
+            ('removed-casas-trip','legacy','casas:removed-trip','casas:removed','WK','SH')`)
+		route, err := scope.ResolveActiveRoute(ctx, tx, "operator", depots, "casas:R1")
+		if err != nil || route.FeedVersionID != "effective-casas" {
+			t.Fatalf("expected effective route, got %+v, %v", route, err)
+		}
+		trip, err := scope.ResolveActiveTrip(ctx, tx, "operator", depots, "casas:T1")
+		if err != nil || trip.FeedVersionID != "effective-casas" {
+			t.Fatalf("expected effective trip, got %+v, %v", trip, err)
+		}
+		if _, err := scope.ResolveActiveRoute(ctx, tx, "operator", depots, "casas:removed"); !errors.Is(err, scope.ErrActiveEntityNotFound) {
+			t.Fatalf("removed route resurfaced: %v", err)
+		}
+		if _, err := scope.ResolveActiveTrip(ctx, tx, "operator", depots, "casas:removed-trip"); !errors.Is(err, scope.ErrActiveEntityNotFound) {
+			t.Fatalf("removed trip resurfaced: %v", err)
+		}
+		if _, err := scope.ResolveActiveRoute(ctx, tx, "operator", depots, "L1"); err != nil {
+			t.Fatalf("unmigrated legacy route lost: %v", err)
+		}
+		if _, err := scope.ResolveActiveRoute(ctx, tx, "operator", depots, "1001"); !errors.Is(err, scope.ErrActiveEntityNotFound) {
+			t.Fatalf("numeric legacy RGE route resurfaced: %v", err)
+		}
+		if _, err := scope.ResolveActiveRoute(ctx, tx, "operator", []string{"two"}, "casas:R1"); !errors.Is(err, scope.ErrActiveEntityNotFound) {
+			t.Fatalf("unexpected access from another depot: %v", err)
 		}
 	})
 

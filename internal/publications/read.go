@@ -132,7 +132,7 @@ func (r *Repository) GetPublicationState(ctx context.Context, networkID string) 
 			FROM feed_versions WHERE network_id IS NULL AND active ORDER BY id LIMIT 2`).Scan(&legacy).Error; err != nil {
 			return err
 		}
-		if len(legacy) > 1 || (len(legacy) != 0 && len(active) != 0) {
+		if len(legacy) > 1 || (len(legacy) == 1 && legacy[0].Retired && len(active) != 0) {
 			return ErrPublicationStateInconsistent
 		}
 		if len(legacy) == 1 {
@@ -163,7 +163,8 @@ func (r *Repository) GetPublicationState(ctx context.Context, networkID string) 
 			}
 			out.Status = "legacy_recovery"
 		case "activated", "rolled_back":
-			if !sameOptionalID(out.ActiveEffectiveVersionID, &event.EffectiveVersionID) {
+			if !sameOptionalID(out.ActiveEffectiveVersionID, &event.EffectiveVersionID) ||
+				(out.GlobalActiveLegacyVersionID != nil && (event.RetiredLegacyVersionID != nil || event.ResumedLegacyVersionID != nil)) {
 				return ErrPublicationStateInconsistent
 			}
 			out.Status = "active"

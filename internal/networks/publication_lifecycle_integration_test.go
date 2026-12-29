@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -159,7 +160,9 @@ func TestPublicationLifecycleAPIIntegration(t *testing.T) {
 	a["confirmed"] = false
 	action(first, "activate", a, 400, 0, "")
 	a["confirmed"] = true
+	a["expectedFingerprint"] = strings.Repeat("0", 64)
 	action(first, "activate", a, 409, 0, "")
+	a["expectedFingerprint"] = first.Fingerprint
 	count(0, "SELECT count(*) FROM network_publication_events")
 	state("unpublished", 0, "", "legacy")
 	a["retireLegacyVersionId"] = "legacy"

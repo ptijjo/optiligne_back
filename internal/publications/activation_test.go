@@ -99,12 +99,12 @@ func TestActivatePublication(t *testing.T) {
 		expect(t, input, policy, ErrActivationRejected)
 		assertUnchanged(t)
 	})
-	t.Run("explicit_legacy_and_full_coverage_required", func(t *testing.T) {
+	t.Run("legacy_sector_and_full_coverage_required", func(t *testing.T) {
 		bad := input
 		bad.RetireLegacyVersionID = nil
-		expect(t, bad, policy, ErrActivationRejected)
 		exec(t, "UPDATE routes SET long_name='Different' WHERE feed_version_id='legacy'")
 		defer exec(t, "UPDATE routes SET long_name='Assigned line' WHERE feed_version_id='legacy'")
+		expect(t, bad, policy, ErrActivationRejected)
 		expect(t, input, policy, ErrActivationRejected)
 		assertUnchanged(t)
 	})
