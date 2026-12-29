@@ -461,13 +461,23 @@ func TestOperationalPreflight(t *testing.T) {
 		exec("UPDATE stop_fracs SET stop_id = 'S2' WHERE id = 'frac-2'")
 	})
 
-	t.Run("block_decreasing_fractions", func(t *testing.T) {
+	t.Run("warn_decreasing_source_fractions", func(t *testing.T) {
 		exec("UPDATE stop_fracs SET frac = 0.9 WHERE id = 'frac-1'")
 		exec("UPDATE stop_fracs SET frac = 0.1 WHERE id = 'frac-2'")
 
-		assertBlocker(
-			t, inspect(t, "source-1"), "decreasing_stop_projections",
-		)
+		report := inspect(t, "source-1")
+		if !report.ReadyForPreparation || report.Stats.DecreasingStopProjections != 1 {
+			t.Fatalf("expected rebuildable source: %+v", report)
+		}
+		found := false
+		for _, issue := range report.Warnings {
+			if issue.Code == "decreasing_stop_projections" && issue.Count == 1 {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("missing projection warning")
+		}
 
 		exec("UPDATE stop_fracs SET frac = 0 WHERE id = 'frac-1'")
 		exec("UPDATE stop_fracs SET frac = 1 WHERE id = 'frac-2'")

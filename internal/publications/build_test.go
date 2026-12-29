@@ -164,6 +164,15 @@ func TestBuildPublication(t *testing.T) {
 		})
 	}
 
+	// Variant fixtures are populated before source review seals the feed.
+	variant := func(t *testing.T, populate func()) {
+		t.Helper()
+		name := fmt.Sprintf("%s_variant_%d", schema, caseNumber)
+		exec(t, "CREATE SCHEMA "+name)
+		exec(t, "SET LOCAL search_path TO "+name+", public")
+		setupPublicationBuildFixtureWithData(t, tx, populate)
+	}
+
 	// Validate the fixture before exercising the new method.
 	prepare(t)
 
@@ -202,6 +211,50 @@ func TestBuildPublication(t *testing.T) {
 		count(t, 1, `SELECT COUNT(*) FROM stops WHERE feed_version_id='source-1' AND stop_id='S1' AND lon=6.702`)
 		count(t, 1, `SELECT COUNT(*) FROM stop_fracs WHERE feed_version_id='source-1' AND stop_id='S1' AND frac=0.2`)
 		count(t, 1, "SELECT COUNT(*) FROM manual_overrides")
+	})
+
+	// A return along the same geometry must use the later occurrence of S1.
+	// The source fractions are derived data and must remain untouched.
+	for _, sourceReturnFraction := range []float64{0.1, 0.8} {
+		run(fmt.Sprintf("sequential_return_source_fraction_%g", sourceReturnFraction), func(t *testing.T) {
+			variant(t, func() {
+				exec(t, `UPDATE shapes SET geom=ST_GeomFromText('LINESTRING(6.7 49,6.71 49,6.7 49)',4326) WHERE id='shape-1'`)
+				exec(t, `UPDATE stop_fracs SET frac=0.1 WHERE id='frac-1'`)
+				exec(t, `UPDATE stop_fracs SET frac=0.4 WHERE id='frac-2'`)
+				exec(t, `INSERT INTO stop_times (id,feed_version_id,trip_id,stop_id,stop_sequence,arrival_sec,departure_sec,shape_dist)
+				VALUES ('time-return','source-1','T1','S1',3,90200,90210,900)`)
+				exec(t, `INSERT INTO stop_fracs (id,feed_version_id,trip_id,stop_id,stop_sequence,frac,arrival_sec,stop_name)
+				VALUES ('frac-return','source-1','T1','S1',3,?,90200,'First stop')`, sourceReturnFraction)
+			})
+			result := build(t, prepare(t))
+			var fractions []float64
+			if err := tx.Raw(`SELECT frac FROM stop_fracs WHERE feed_version_id=? AND trip_id='T1' ORDER BY stop_sequence`, result.EffectiveVersionID).Scan(&fractions).Error; err != nil {
+				t.Fatal(err)
+			}
+			if len(fractions) != 3 || math.Abs(fractions[0]-0.2) > 1e-8 || fractions[1] < fractions[0] || fractions[1] > fractions[2] || math.Abs(fractions[2]-0.8) > 1e-8 {
+				t.Fatalf("expected outbound and return projections, got %v", fractions)
+			}
+			count(t, 1, `SELECT COUNT(*) FROM stop_fracs WHERE id='frac-return' AND frac=?`, sourceReturnFraction)
+			count(t, 1, `SELECT COUNT(*) FROM stop_fracs WHERE id='frac-1' AND frac=0.1`)
+			count(t, 1, `SELECT COUNT(*) FROM stop_fracs WHERE id='frac-2' AND frac=0.4`)
+			count(t, 1, `SELECT COUNT(*) FROM stops WHERE id='stop-1' AND lon=6.702`)
+			count(t, 0, `SELECT COUNT(*) FROM stop_fracs WHERE feed_version_id=? AND trip_id='T2'`, result.EffectiveVersionID)
+		})
+	}
+
+	run("frozen_distance_measures_selected_point", func(t *testing.T) {
+		// Use the source as a synthetic frozen snapshot, without applying overrides.
+		variant(t, func() {
+			exec(t, `UPDATE route_assignments SET route_id='R1' WHERE id='source-assignment'`)
+			exec(t, `UPDATE stop_fracs SET frac=0.8 WHERE id='frac-1'`)
+		})
+		stats, err := inspectDistancesWithSQL(tx, "network-rge", "source-1", policy, frozenStopDistanceSQL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stats.Checked != 2 || stats.Unchecked != 0 || stats.BlockingCount != 1 || stats.MaxOffsetM < 400 {
+			t.Fatalf("expected one distant selected projection despite stops lying on shape: %+v", stats)
+		}
 	})
 
 	run("materialize_assignments_and_preserve_legacy", func(t *testing.T) {

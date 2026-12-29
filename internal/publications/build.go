@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/ptijjo/optiligne_back/internal/geo"
 	"github.com/ptijjo/optiligne_back/internal/models"
 	"github.com/ptijjo/optiligne_back/internal/overrides"
 	"github.com/ptijjo/optiligne_back/pkg/id"
@@ -151,7 +152,7 @@ func (r *Repository) BuildPublication(ctx context.Context, in BuildInput, policy
 		if err := materializeAssignments(tx, effectiveID, manifest); err != nil {
 			return err
 		}
-		if err := recomputeEffectiveProjections(tx, effectiveID); err != nil {
+		if err := recomputeEffectiveProjections(tx, effectiveID, policy.BlockingAboveM); err != nil {
 			return err
 		}
 		if err := validateEffectiveData(tx, effectiveID, report); err != nil {
@@ -380,38 +381,88 @@ func materializeAssignments(tx *gorm.DB, effectiveID string, manifest *Preparati
 
 // Only operational trips receive projections. Never substitute fraction zero
 // for a missing or invalid shape.
-func recomputeEffectiveProjections(tx *gorm.DB, effectiveID string) error {
-	return tx.Exec(`
-		INSERT INTO stop_fracs (
-			id, feed_version_id, trip_id, stop_id, stop_sequence,
-			frac, arrival_sec, stop_name
-		)
-		SELECT replace(gen_random_uuid()::text, '-', ''), t.feed_version_id,
-			t.trip_id, st.stop_id, st.stop_sequence,
-			ST_LineLocatePoint(sh.geom, ST_SetSRID(ST_MakePoint(s.lon, s.lat), 4326)),
-			st.arrival_sec, s.name
-		FROM trips t
-		JOIN stop_times st
-			ON st.feed_version_id = t.feed_version_id AND st.trip_id = t.trip_id
-		JOIN stops s
-			ON s.feed_version_id = st.feed_version_id AND s.stop_id = st.stop_id
-		JOIN shapes sh
-			ON sh.feed_version_id = t.feed_version_id AND sh.shape_id = t.shape_id
-		WHERE t.feed_version_id = ?
-		  AND EXISTS (
-			SELECT 1 FROM route_assignments a
-			WHERE a.feed_version_id = t.feed_version_id AND a.route_id = t.route_id
-		  )
-		  AND sh.geom IS NOT NULL AND ST_SRID(sh.geom) = 4326
-		  AND NOT ST_IsEmpty(sh.geom) AND ST_IsValid(sh.geom)
-		  AND ST_NPoints(sh.geom) >= 2
-		  AND ST_Length(sh.geom) > 0
-		  AND ST_Length(sh.geom) < 'Infinity'::double precision
-		  AND ST_XMin(sh.geom) >= -180 AND ST_XMax(sh.geom) <= 180
-		  AND ST_YMin(sh.geom) >= -90 AND ST_YMax(sh.geom) <= 90
-		  AND s.lat BETWEEN -90 AND 90 AND s.lon BETWEEN -180 AND 180
-		  AND st.arrival_sec IS NOT NULL
-	`, effectiveID).Error
+func recomputeEffectiveProjections(tx *gorm.DB, effectiveID string, maxDistanceM float64) error {
+	type tripRow struct{ TripID, Geometry, Stops string }
+	type stopRow struct {
+		StopID            string
+		Sequence, Arrival int
+		Name              string
+		Lon, Lat          float64
+	}
+	var trips []tripRow
+	err := tx.Raw(`
+        SELECT t.trip_id, ST_AsGeoJSON(sh.geom, 17) AS geometry,
+            jsonb_agg(jsonb_build_object('StopID',st.stop_id,'Sequence',st.stop_sequence,
+                'Arrival',st.arrival_sec,'Name',s.name,'Lon',s.lon,'Lat',s.lat)
+                ORDER BY st.stop_sequence)::text AS stops
+        FROM trips t
+        JOIN stop_times st ON st.feed_version_id=t.feed_version_id AND st.trip_id=t.trip_id
+        JOIN stops s ON s.feed_version_id=st.feed_version_id AND s.stop_id=st.stop_id
+        JOIN shapes sh ON sh.feed_version_id=t.feed_version_id AND sh.shape_id=t.shape_id
+        WHERE t.feed_version_id=? AND EXISTS (SELECT 1 FROM route_assignments a
+            WHERE a.feed_version_id=t.feed_version_id AND a.route_id=t.route_id)
+        GROUP BY t.trip_id, sh.geom ORDER BY t.trip_id`, effectiveID).Scan(&trips).Error
+	if err != nil {
+		return err
+	}
+	type projectionRow struct {
+		ID, FeedVersionID, TripID, StopID string
+		StopSequence                      int
+		Frac                              float64
+		ArrivalSec                        int
+		StopName                          string
+	}
+	batch := make([]projectionRow, 0, 500)
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		if err := tx.Table("stop_fracs").Create(&batch).Error; err != nil {
+			return err
+		}
+		batch = batch[:0]
+		return nil
+	}
+	for _, trip := range trips {
+		var geometry struct {
+			Type        string
+			Coordinates [][]float64
+		}
+		var stops []stopRow
+		if err := json.Unmarshal([]byte(trip.Geometry), &geometry); err != nil {
+			return err
+		}
+		if err := json.Unmarshal([]byte(trip.Stops), &stops); err != nil {
+			return err
+		}
+		shape := make([]geo.ProjectionPoint, 0, len(geometry.Coordinates))
+		if geometry.Type != "LineString" {
+			return fmt.Errorf("%w: invalid_trip_shapes: %s", ErrEffectiveValidationFailed, trip.TripID)
+		}
+		for _, p := range geometry.Coordinates {
+			if len(p) < 2 {
+				return fmt.Errorf("%w: invalid_trip_shapes: %s", ErrEffectiveValidationFailed, trip.TripID)
+			}
+			shape = append(shape, geo.ProjectionPoint{Lon: p[0], Lat: p[1]})
+		}
+		points := make([]geo.ProjectionPoint, len(stops))
+		for i, s := range stops {
+			points[i] = geo.ProjectionPoint{Lon: s.Lon, Lat: s.Lat}
+		}
+		projections, err := geo.ProjectStops(shape, points, maxDistanceM)
+		if err != nil {
+			return fmt.Errorf("%w: decreasing_stop_projections or no admissible projection for trip %s: %v", ErrEffectiveValidationFailed, trip.TripID, err)
+		}
+		for i, s := range stops {
+			batch = append(batch, projectionRow{id.New(), effectiveID, trip.TripID, s.StopID, s.Sequence, projections[i].Fraction, s.Arrival, s.Name})
+			if len(batch) == cap(batch) {
+				if err := flush(); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return flush()
 }
 
 // The network remains locked. These existing queries use live assignments,
@@ -437,7 +488,7 @@ func validateEffectiveData(tx *gorm.DB, effectiveID string, source *PreflightRep
 	report.Schedule = *schedule
 	report.evaluateScheduleChecks()
 
-	distances, err := inspectDistances(tx, networkID, effectiveID, source.DistancePolicy)
+	distances, err := inspectDistancesWithSQL(tx, networkID, effectiveID, source.DistancePolicy, frozenStopDistanceSQL)
 	if err != nil {
 		return err
 	}

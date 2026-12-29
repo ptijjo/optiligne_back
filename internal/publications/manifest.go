@@ -11,7 +11,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const PreparationAlgorithmVersion = "v1"
+const PreparationAlgorithmVersion = "v2"
 
 var ErrPreparationSnapshotMismatch = errors.New(
 	"preparation snapshot mismatch",

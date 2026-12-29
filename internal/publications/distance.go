@@ -89,7 +89,7 @@ func (r *PreflightReport) evaluateDistanceChecks() {
 }
 
 const stopDistanceSQL = scheduleScopeSQL + latestPositionsSQL + stopPairsSQL + draftPositionsSQL + distanceMeasurementsSQL
-const frozenStopDistanceSQL = frozenScheduleScopeSQL + stopPairsSQL + frozenPositionsSQL + distanceMeasurementsSQL
+const frozenStopDistanceSQL = frozenScheduleScopeSQL + selectedPositionsSQL + distanceMeasurementStartSQL + selectedDistanceSQL + distanceMeasurementEndSQL
 
 const latestPositionsSQL = `,
 latest_positions AS (
@@ -163,7 +163,24 @@ positions AS (
 )
 `
 
-const distanceMeasurementsSQL = `,
+// Each occurrence has its own selected fraction, including repeated stops.
+const selectedPositionsSQL = `,
+positions AS (
+    SELECT 1 AS occurrences, sh.geom, s.id IS NOT NULL AS stop_exists,
+           false AS correction_used, s.lat, s.lon, f.frac
+    FROM eligible_trips t
+    JOIN stop_times st ON st.feed_version_id=t.feed_version_id AND st.trip_id=t.trip_id
+    LEFT JOIN stops s ON s.feed_version_id=st.feed_version_id AND s.stop_id=st.stop_id
+    LEFT JOIN shapes sh ON sh.feed_version_id=t.feed_version_id AND sh.shape_id=t.shape_id
+    LEFT JOIN stop_fracs f ON f.feed_version_id=st.feed_version_id AND f.trip_id=st.trip_id
+        AND f.stop_sequence=st.stop_sequence AND f.stop_id=st.stop_id
+)
+`
+
+const distanceMeasurementsSQL = distanceMeasurementStartSQL + `geom::geography` + distanceMeasurementEndSQL
+const selectedDistanceSQL = `CASE WHEN frac BETWEEN 0 AND 1 THEN ST_LineInterpolatePoint(geom, frac)::geography ELSE NULL END`
+
+const distanceMeasurementStartSQL = `,
 measurements AS MATERIALIZED (
     SELECT
         occurrences,
@@ -184,7 +201,8 @@ measurements AS MATERIALIZED (
              AND ST_YMin(geom) >= -90
              AND ST_YMax(geom) <= 90
             THEN ST_Distance(
-                geom::geography,
+                `
+const distanceMeasurementEndSQL = `,
                 ST_SetSRID(
                     ST_MakePoint(lon, lat),
                     4326

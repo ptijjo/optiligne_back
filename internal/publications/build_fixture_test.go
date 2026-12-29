@@ -12,6 +12,11 @@ import (
 // setupPublicationBuildFixture runs inside a schema-scoped transaction.
 func setupPublicationBuildFixture(t *testing.T, tx *gorm.DB, forActivation ...bool) {
 	t.Helper()
+	setupPublicationBuildFixtureWithData(t, tx, nil, forActivation...)
+}
+
+func setupPublicationBuildFixtureWithData(t *testing.T, tx *gorm.DB, beforeReview func(), forActivation ...bool) {
+	t.Helper()
 	exec := func(t *testing.T, query string, args ...any) {
 		t.Helper()
 		if err := tx.Exec(query, args...).Error; err != nil {
@@ -113,6 +118,9 @@ func setupPublicationBuildFixture(t *testing.T, tx *gorm.DB, forActivation ...bo
 	}
 	activation := len(forActivation) == 1 && forActivation[0]
 	for _, statement := range fixtures {
+		if beforeReview != nil && strings.Contains(statement, "INSERT INTO network_feed_source_reviews") {
+			beforeReview()
+		}
 		if activation {
 			statement = strings.ReplaceAll(statement, "'R1'", "'rge:1001'")
 			statement = strings.ReplaceAll(statement, "'old-route'", "'1001'")

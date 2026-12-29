@@ -91,6 +91,7 @@ func (r *Repository) PreflightWithPolicy(
 			report = &PreflightReport{
 				Source:   *source,
 				Blockers: make([]PreflightIssue, 0),
+				Warnings: make([]PreflightIssue, 0),
 			}
 
 			if err := tx.Raw(
@@ -101,7 +102,7 @@ func (r *Repository) PreflightWithPolicy(
 				return err
 			}
 
-			report.evaluateOperationalChecks()
+			report.evaluateSourceOperationalChecks()
 
 			corrections, err := overrides.NewRepository(tx).
 				PublicationCorrections(ctx, networkID, versionID)
@@ -122,7 +123,6 @@ func (r *Repository) PreflightWithPolicy(
 			report.evaluateScheduleChecks()
 
 			report.DistancePolicy = policy
-			report.Warnings = make([]PreflightIssue, 0)
 
 			if report.CorrectionChecksPassed {
 				distances, err := inspectDistances(
@@ -186,6 +186,18 @@ func (r *PreflightReport) addBlocker(code string, count int64) {
 			Count: count,
 		})
 	}
+}
+
+func (r *PreflightReport) evaluateSourceOperationalChecks() {
+	r.evaluateOperationalChecks()
+	for i, issue := range r.Blockers {
+		if issue.Code == "decreasing_stop_projections" {
+			r.Warnings = append(r.Warnings, issue)
+			r.Blockers = append(r.Blockers[:i], r.Blockers[i+1:]...)
+			break
+		}
+	}
+	r.OperationalChecksPassed = len(r.Blockers) == 0
 }
 
 func (r *PreflightReport) evaluateOperationalChecks() {
