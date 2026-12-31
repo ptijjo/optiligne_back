@@ -4,12 +4,13 @@ import "encoding/json"
 
 // Guidance est l'état envoyé au chauffeur.
 type Guidance struct {
-	Frac     float64 `json:"frac"`
-	OffsetM  float64 `json:"offset_m"`
-	NextStop string  `json:"next_stop"`
-	DelayS   int     `json:"delay_s"`
-	TravelS  int     `json:"travel_s"`
-	State    string  `json:"state"`
+	Frac             float64 `json:"frac"`
+	OffsetM          float64 `json:"offset_m"`
+	NextStop         string  `json:"next_stop"`
+	NextStopSequence *int    `json:"next_stop_sequence,omitempty"`
+	DelayS           int     `json:"delay_s"`
+	TravelS          int     `json:"travel_s"`
+	State            string  `json:"state"`
 }
 
 // StartRequest démarre une session de guidage.
@@ -39,9 +40,9 @@ type StopPoint struct {
 
 // StartResponse identifie la session et fournit le fond de carte.
 type StartResponse struct {
-	SessionID string     `json:"sessionId"`
-	TripID    string     `json:"tripId"`
-	Shape     LineString `json:"shape"`
+	SessionID string      `json:"sessionId"`
+	TripID    string      `json:"tripId"`
+	Shape     LineString  `json:"shape"`
 	Stops     []StopPoint `json:"stops"`
 }
 

@@ -27,6 +27,8 @@ type Session struct {
 	FeedVersionID   string
 	ShapeID         string
 	PrevFrac        float64
+	progressStarted bool
+	pendingFrac     *float64
 	ServiceMidnight time.Time
 	Stops           []StopProg
 	ShapeLengthM    float64
@@ -251,37 +253,14 @@ func (s *Service) loadStopPoints(ctx context.Context, feedVersionID, tripID stri
 	return out
 }
 
-func remainingMeters(sess *Session, frac, offsetM, offRouteM, lon, lat float64) float64 {
-	if sess == nil || len(sess.Stops) == 0 {
-		return 0
-	}
-	offRoute := offRouteM > 0 && offsetM > offRouteM
-	first := sess.Stops[0]
-
+func remainingMeters(sess *Session, target *StopProg, offRoute bool, lon, lat float64) float64 {
 	if offRoute {
-		if first.Lat == 0 && first.Lon == 0 {
+		if target.Lat == 0 && target.Lon == 0 {
 			return 0
 		}
-		return geo.DistanceMeters(lon, lat, first.Lon, first.Lat)
+		return geo.DistanceMeters(lon, lat, target.Lon, target.Lat)
 	}
-
-	var targetFrac float64
-	found := false
-	for _, st := range sess.Stops {
-		if st.Frac > frac {
-			targetFrac = st.Frac
-			found = true
-			break
-		}
-	}
-	if !found {
-		return 0
-	}
-	delta := targetFrac - frac
-	if delta < 0 {
-		delta = 0
-	}
-	return delta * sess.ShapeLengthM
+	return (target.Frac - sess.PrevFrac) * sess.ShapeLengthM
 }
 
 // Update uses the session's immutable feed ID, never the currently active feed.
@@ -322,19 +301,34 @@ func (s *Service) applySessionPosition(sessionID string, expected *Session, frac
 		return nil, catalog.ErrTripNotFound
 	}
 
-	remaining := remainingMeters(sess, frac, offset, s.offRoute, lon, lat)
+	// 1. Evaluate the raw projection without selecting a stop or computing an ETA.
 	out := Evaluate(Input{
-		Frac: frac, OffsetM: offset, PrevFrac: sess.PrevFrac, Stops: sess.Stops,
-		Now: now, ServiceMidnight: sess.ServiceMidnight, OffRouteM: s.offRoute,
-		RemainingM: remaining,
+		Frac: frac, OffsetM: offset, PrevFrac: sess.PrevFrac, OffRouteM: s.offRoute,
 	})
 	sess.LastSeen = now
-	if out.State != "ambiguous" {
-		sess.PrevFrac = out.Frac
+
+	// 2. Confirm progress using the existing M3.1 rules.
+	sess.confirmProgress(frac, offset, s.offRoute)
+
+	// 3. Use the same confirmed occurrence for the response and both time values.
+	target := nextOccurrence(sess.Stops, sess.PrevFrac)
+	var sequence *int
+	if target != nil {
+		out.NextStop = target.Name
+		sequence = &target.Sequence
+		if out.State == dto.StateArrived {
+			out.State = dto.StateOnRoute
+		}
+		out.TravelS = TravelSeconds(remainingMeters(sess, target, out.State == dto.StateOffRoute, lon, lat))
+		arrival := sess.ServiceMidnight.Add(time.Duration(target.ArrivalSec) * time.Second)
+		out.DelayS = int(now.Add(time.Duration(out.TravelS) * time.Second).Sub(arrival).Seconds())
+	} else if out.State == dto.StateArrived && len(sess.Stops) > 0 {
+		out.NextStop = sess.Stops[len(sess.Stops)-1].Name
 	}
 	return &dto.Guidance{
-		Frac: out.Frac, OffsetM: out.OffsetM, NextStop: out.NextStop,
-		DelayS: out.DelayS, TravelS: out.TravelS, State: out.State,
+		Frac: sess.PrevFrac, OffsetM: out.OffsetM, NextStop: out.NextStop,
+		NextStopSequence: sequence,
+		DelayS:           out.DelayS, TravelS: out.TravelS, State: out.State,
 	}, nil
 }
 

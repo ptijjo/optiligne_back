@@ -14,22 +14,27 @@ import (
 
 const writeQueueSize = 16
 const pongWait = 75 * time.Second
+const maxSafeFixSeq = 1<<53 - 1
 
 type incoming struct {
-	Type    string  `json:"type"`
-	Lat     float64 `json:"lat"`
-	Lon     float64 `json:"lon"`
-	TS      int64   `json:"ts"`
-	Heading float64 `json:"heading"`
+	Type    string          `json:"type"`
+	Lat     float64         `json:"lat"`
+	Lon     float64         `json:"lon"`
+	TS      int64           `json:"ts"`
+	Heading float64         `json:"heading"`
+	FixSeq  json.RawMessage `json:"fix_seq"`
 }
 type outgoing struct {
-	Type     string  `json:"type"`
-	Frac     float64 `json:"frac"`
-	OffsetM  float64 `json:"offset_m"`
-	NextStop string  `json:"next_stop"`
-	DelayS   int     `json:"delay_s"`
-	TravelS  int     `json:"travel_s"`
-	State    string  `json:"state"`
+	Type             string  `json:"type"`
+	Frac             float64 `json:"frac"`
+	OffsetM          float64 `json:"offset_m"`
+	NextStop         string  `json:"next_stop"`
+	NextStopSequence *int    `json:"next_stop_sequence,omitempty"`
+	DelayS           int     `json:"delay_s"`
+	TravelS          int     `json:"travel_s"`
+	State            string  `json:"state"`
+	FixSeq           int64   `json:"fix_seq,omitempty"`
+	FixTS            int64   `json:"fix_ts,omitempty"`
 }
 
 // Hub gère les connexions WS.
@@ -170,7 +175,17 @@ func (h *Hub) serve(c *gin.Context) {
 		if err != nil {
 			continue
 		}
-		payload, _ := json.Marshal(outgoing{Type: "guidance", Frac: g.Frac, OffsetM: g.OffsetM, NextStop: g.NextStop, DelayS: g.DelayS, TravelS: g.TravelS, State: g.State})
+		reply := outgoing{
+			Type: "guidance", Frac: g.Frac, OffsetM: g.OffsetM, NextStop: g.NextStop,
+			NextStopSequence: g.NextStopSequence, DelayS: g.DelayS, TravelS: g.TravelS, State: g.State,
+		}
+		// An invalid optional extension must not invalidate a legacy position.
+		var seq int64
+		if msg.TS > 0 && len(msg.FixSeq) != 0 &&
+			json.Unmarshal(msg.FixSeq, &seq) == nil && seq > 0 && seq <= maxSafeFixSeq {
+			reply.FixSeq, reply.FixTS = seq, msg.TS
+		}
+		payload, _ := json.Marshal(reply)
 		_ = Enqueue(out, payload)
 	}
 }
